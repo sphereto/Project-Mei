@@ -1,6 +1,5 @@
 # Project-Mei
-
-Here is a clean, structured README blueprint for your github/project-mei repository. You can copy-paste this right into your repo's README.md to map out your architecture before you write a single line of code.
+ 
 # Project Mei (Amano Mei) 🌸🤖
 A desktop-dwelling VRoid companion built with **Mate-Engine (Unity/C#)**, powered by a third-party LLM, and driven by a custom **Finite State Machine (FSM)** virtual-pet loop. She has local PC-control capabilities, speech-to-text (STT), text-to-speech (TTS), and a distinctly spacey "airhead-kuudere" personality.
 ## 🎯 Core Concept
@@ -33,18 +32,3 @@ Mei's core logic runs on background states that dynamically alter her LLM system
    * Integrate STT for microphone input.
    * Hook up TTS for voice synthesis.
    * Grant safe OS-level command execution (opening apps, checking metrics).
-## 📁 Repository Structure (Planned)
-```text
-project-mei/
-├── Assets/
-│   ├── MateEngine/         # Engine files and SDK extensions
-│   ├── Models/             # Amano Mei VRM / textures
-│   └── Scripts/
-│       ├── MeiBrain.cs     # API communication and JSON parsing
-│       ├── MeiFSM.cs       # State machine and internal stats logic
-│       └── OSController.cs # System process and tool execution bindings
-├── Config/                 # System prompts and API token templates
-└── README.md
-
-```
-Ready to clone the repo and start working on **Phase 1**?
