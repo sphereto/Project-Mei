@@ -42,3 +42,6 @@ Thumbs.db
 # Tauri app build output
 apps/stage/src-tauri/target/
 apps/stage/src-tauri/gen/
+
+# Windows test build output
+dist-windows/

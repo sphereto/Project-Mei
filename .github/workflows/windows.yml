@@ -8,6 +8,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      profile:
+        description: "Build profile for the downloadable test app"
+        type: choice
+        options: [debug, release]
+        default: debug
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -35,6 +41,12 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # Builds the renderer, then the Tauri app (this also compiles the Win32 code in platform-win).
-      - run: pnpm --filter "@companion/stage-app" tauri build --debug --no-bundle
+      # Builds the renderer and the Tauri app (this also compiles the Win32 code in platform-win), and packs a
+      # test folder. Download it from the run's "Artifacts" section.
+      - run: ./scripts/package-windows.ps1 -Profile ${{ inputs.profile || 'debug' }}
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DesktopCompanion-test-windows
+          path: dist-windows/DesktopCompanion-test
+          if-no-files-found: error
