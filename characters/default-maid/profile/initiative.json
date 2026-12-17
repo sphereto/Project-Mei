@@ -1,0 +1,11 @@
+{
+  "draft": true,
+  "level": 0.2,
+  "maxProactivePerHour": 2,
+  "minGapMinutes": 20,
+  "channels": { "proactive": ["nonverbal", "subtitle"], "voiceInDirectConversation": true },
+  "responseLadderCeiling": { "ambient": 2, "directConversation": 4 },
+  "quiet": { "scheduled": [], "autoQuietOn": ["fullscreen", "meeting", "doNotDisturb", "fastTyping"] },
+  "interruptionSensitivity": "high",
+  "distractionSensitivity": 0.8
+}

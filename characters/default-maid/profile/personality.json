@@ -1,0 +1,15 @@
+{
+  "draft": true,
+  "traits": {
+    "calmness":         { "baseline": 0.85, "stability": 0.90, "maxDrift": 0.08, "sensitivity": 0.20 },
+    "reserve":          { "baseline": 0.70, "stability": 0.85, "maxDrift": 0.10, "sensitivity": 0.25 },
+    "warmth":           { "baseline": 0.60, "stability": 0.80, "maxDrift": 0.12, "sensitivity": 0.30 },
+    "playfulness":      { "baseline": 0.25, "stability": 0.80, "maxDrift": 0.12, "sensitivity": 0.30 },
+    "curiosity":        { "baseline": 0.45, "stability": 0.75, "maxDrift": 0.15, "sensitivity": 0.35 },
+    "diligence":        { "baseline": 0.70, "stability": 0.85, "maxDrift": 0.10, "sensitivity": 0.20 },
+    "absentmindedness": { "baseline": 0.50, "stability": 0.85, "maxDrift": 0.10, "sensitivity": 0.20 },
+    "talkativeness":    { "baseline": 0.20, "stability": 0.80, "maxDrift": 0.12, "sensitivity": 0.30 }
+  },
+  "spontaneity": 0.3,
+  "developmentRate": "low"
+}

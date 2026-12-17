@@ -1,0 +1,14 @@
+{
+  "draft": true,
+  "policy": "visible",
+  "mayPark": true,
+  "away": { "enabled": true, "maxMinutesPerSession": 30, "frequency": "low" },
+  "sleep": {
+    "location": "visible",
+    "candidateWhenUserIdleMinutes": 10,
+    "energyBelow": 0.35,
+    "sleepWindow": { "start": "00:00", "end": "07:00", "chronotypeShiftMinutes": 0 },
+    "wakeAfterUserActiveMinutes": 2,
+    "wakeOn": ["pat", "poke", "conversation"]
+  }
+}

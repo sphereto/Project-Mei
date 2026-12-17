@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+version = "0.0.0"
+
+# Unsafe code is denied everywhere by default. The future `platform-win` crate (Slice 1) is the only place
+# that may allow it, locally and with a safe wrapper API. See docs/guides/rust-learning.md.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

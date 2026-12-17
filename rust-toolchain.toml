@@ -1,0 +1,6 @@
+# Slice 0 task: pin an exact stable version (for example "1.XX.0") once you have installed the toolchain,
+# so local builds and CI use the same compiler. See docs/guides/local-dev.md.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

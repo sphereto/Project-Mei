@@ -1,0 +1,40 @@
+{
+  "draft": true,
+  "note": "Metadata only; no animation files are committed yet. Entries follow ActionDef (v0.2 section 5.11). Fill in as clips are delivered per slice.",
+  "actions": [
+    {
+      "id": "idle.stand.a",
+      "file": "idle.stand.a.vrma",
+      "slot": "idle.stand",
+      "tags": ["idle", "stand", "calm"],
+      "category": "idle",
+      "loop": true,
+      "duration": 8.0,
+      "mode": "override",
+      "mask": "full",
+      "claims": ["posture"],
+      "band": "ambient",
+      "interrupt": { "mode": "anytime", "onInterrupt": "blend-out" },
+      "blendIn": 0.4,
+      "blendOut": 0.4,
+      "requiresPosture": ["standing"]
+    },
+    {
+      "id": "locomotion.walk.a",
+      "file": "locomotion.walk.a.vrma",
+      "slot": "locomotion.walk",
+      "tags": ["locomotion", "walk", "slow"],
+      "category": "locomotion",
+      "loop": true,
+      "duration": 1.6,
+      "mode": "override",
+      "mask": "full",
+      "claims": ["posture"],
+      "band": "ambient",
+      "interrupt": { "mode": "anytime", "onInterrupt": "blend-out" },
+      "blendIn": 0.3,
+      "blendOut": 0.3,
+      "stride": 0.55
+    }
+  ]
+}

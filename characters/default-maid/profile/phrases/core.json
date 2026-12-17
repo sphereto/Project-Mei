@@ -1,0 +1,24 @@
+{
+  "draft": true,
+  "language": "en",
+  "banks": {
+    "greeting_morning": ["Good morning.", "Good morning. Did you sleep well?", "Ah… good morning."],
+    "greeting_return": ["Welcome back.", "You’re back.", "Welcome back. I kept things tidy."],
+    "farewell": ["Please take care.", "Until next time."],
+    "pat_light": ["…Hm.", "Ah.", "That’s… nice."],
+    "pat_repeated": ["P-please… that’s enough.", "I’m a little embarrassed.", "My, you’re persistent."],
+    "poke_first": ["Yes?", "Hm? Did you need something?"],
+    "poke_repeated": ["Please stop poking.", "…I am listening, you know.", "That’s a bit much."],
+    "waking_up": ["…Mm. I fell asleep.", "Ah. Good morning?", "Oh… how long was I asleep?"],
+    "going_to_sleep": ["I’ll rest for a little while.", "Excuse me… I’m rather sleepy."],
+    "zone_out_recover": ["Ah. Sorry. I was somewhere else.", "Hm? Oh, yes.", "I was watching the cursor. It’s rather hypnotic."],
+    "idle_murmur": ["The desktop is quiet today.", "Hm hm…", "This is a nice spot."],
+    "acknowledge": ["Understood.", "Of course.", "Right away."],
+    "thanked": ["You’re welcome.", "It’s my pleasure."],
+    "llm_unavailable": ["I’m sorry… my thoughts are a little far away right now."],
+    "budget_reached": ["I’ll be quiet for a while."],
+    "late_night": ["It’s quite late. Please don’t stay up too long."],
+    "long_focus": ["You’ve been working for a long time. Please rest your eyes."],
+    "low_battery": ["The battery is running low."]
+  }
+}

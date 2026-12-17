@@ -1,0 +1,26 @@
+{
+  "draft": true,
+  "depth": {
+    "needs":    { "mode": "active", "depth": 1.0 },
+    "emotions": { "mode": "active", "depth": 0.3 },
+    "psyche":   { "mode": "active", "depth": 0.3 }
+  },
+  "expressiveness": 0.3,
+  "needs": {
+    "energy":         { "start": 0.8, "ratesPerHour": { "awake": -0.06, "sleeping": 0.125, "away": -0.03 }, "thresholds": { "low": 0.25, "critical": 0.10, "restored": 0.90 } },
+    "restfulness":    { "start": 0.7, "ratesPerHour": { "active": -0.15, "resting": 0.5, "sleeping": 0.6 } },
+    "comfort":        { "start": 0.7, "relaxTo": 0.7 },
+    "curiosity_drive":{ "start": 0.4, "ratesPerHour": { "noNovelty": 0.15, "exploring": -1.0 } },
+    "social_desire":  { "start": 0.3, "ratesPerHour": { "userIdle": 0.1, "interacting": -0.5 }, "cap": 0.8 },
+    "boredom":        { "start": 0.2, "ratesPerHour": { "idleUserPresent": 0.4, "engaged": -1.5, "interacting": -2.0 }, "thresholds": { "high": 0.7 } }
+  },
+  "emotions": {
+    "happiness":     { "baseline": 0.40, "halfLifeMinutes": 30 },
+    "interest":      { "baseline": 0.10, "halfLifeMinutes": 5 },
+    "excitement":    { "baseline": 0.05, "halfLifeMinutes": 4 },
+    "frustration":   { "baseline": 0.00, "halfLifeMinutes": 20 },
+    "calmness":      { "baseline": 0.70, "halfLifeMinutes": 40 },
+    "embarrassment": { "baseline": 0.00, "halfLifeMinutes": 3, "expressionThreshold": 0.25 }
+  },
+  "couplings": []
+}

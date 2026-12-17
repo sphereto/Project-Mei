@@ -1,0 +1,40 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+.pnpm-store/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Secrets (never commit)
+.env
+.env.*
+*.pem
+*.key
+
+# Local databases and runtime data
+/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Local-only assets (ADR-0031, ADR-0026). Models and large binaries stay out of git.
+/assets-local/*
+!/assets-local/README.md
+*.vrm
+*.fbx
+*.psd
+*.blend
+*.blend1
+*.unitypackage
+
+# Measurements that contain machine-specific raw dumps
+/docs/measurements/raw/
