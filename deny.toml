@@ -20,6 +20,11 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# Our own crates have no license yet (all rights reserved, ADR-0026), and they set `publish = false`.
+# Without this, cargo-deny reports each of them as "unlicensed" and the deny job fails.
+[licenses.private]
+ignore = true
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

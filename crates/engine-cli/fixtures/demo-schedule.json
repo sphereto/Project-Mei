@@ -1,0 +1,373 @@
+{
+ "_comment": "Stand-in daily rhythm for engine-cli until the activity engine exists (Slice 3a). Not character data. Contexts are the labels that a profile's ratesPerHour refer to. Rates of all active contexts are ADDED, so a block should not list contexts that are meant to exclude each other (for example 'engaged' together with 'interacting'). Block lengths are hand-balanced so the draft profile's needs hover instead of pegging at 0 or 1; they are not a claim about how she will really spend a day.",
+ "daily": [
+  {
+   "from": "00:00",
+   "to": "07:00",
+   "contexts": [
+    "sleeping"
+   ]
+  },
+  {
+   "from": "07:00",
+   "to": "08:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "08:05",
+   "to": "08:15",
+   "contexts": [
+    "awake",
+    "active",
+    "engaged",
+    "noNovelty",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "08:15",
+   "to": "08:30",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "08:30",
+   "to": "09:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "09:00",
+   "to": "10:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "10:05",
+   "to": "10:15",
+   "contexts": [
+    "awake",
+    "active",
+    "engaged",
+    "noNovelty",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "10:15",
+   "to": "10:30",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "10:30",
+   "to": "11:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "11:00",
+   "to": "12:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "12:05",
+   "to": "12:20",
+   "contexts": [
+    "awake",
+    "active",
+    "interacting",
+    "noNovelty"
+   ]
+  },
+  {
+   "from": "12:20",
+   "to": "12:35",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "12:35",
+   "to": "13:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "13:00",
+   "to": "14:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "14:05",
+   "to": "14:15",
+   "contexts": [
+    "awake",
+    "active",
+    "engaged",
+    "noNovelty",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "14:15",
+   "to": "14:30",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "14:30",
+   "to": "15:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "15:00",
+   "to": "16:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "16:05",
+   "to": "16:15",
+   "contexts": [
+    "awake",
+    "active",
+    "engaged",
+    "noNovelty",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "16:15",
+   "to": "16:30",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "16:30",
+   "to": "17:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "17:00",
+   "to": "18:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "18:05",
+   "to": "18:15",
+   "contexts": [
+    "awake",
+    "active",
+    "engaged",
+    "noNovelty",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "18:15",
+   "to": "18:30",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "18:30",
+   "to": "19:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "19:00",
+   "to": "20:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "20:05",
+   "to": "20:20",
+   "contexts": [
+    "awake",
+    "active",
+    "interacting",
+    "noNovelty"
+   ]
+  },
+  {
+   "from": "20:20",
+   "to": "20:35",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "20:35",
+   "to": "21:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "21:00",
+   "to": "22:05",
+   "contexts": [
+    "awake",
+    "active",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "22:05",
+   "to": "22:15",
+   "contexts": [
+    "awake",
+    "active",
+    "engaged",
+    "noNovelty",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "22:15",
+   "to": "22:30",
+   "contexts": [
+    "awake",
+    "active",
+    "exploring",
+    "engaged",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "22:30",
+   "to": "23:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  },
+  {
+   "from": "23:00",
+   "to": "24:00",
+   "contexts": [
+    "awake",
+    "resting",
+    "noNovelty",
+    "idleUserPresent",
+    "userIdle"
+   ]
+  }
+ ]
+}

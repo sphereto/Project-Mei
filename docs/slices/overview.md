@@ -25,6 +25,8 @@ Slice 0 Ground
 ```
 
 Slice 1 first (largest platform risk, cheap to fail early). If an overlay spike is blocked, switch to Slice 2.
+Status: Slice 2 increment 2a (simulation core) is built because the overlay spikes need the Windows laptop;
+see `slice-02-she-has-a-pulse.md`. Slice 1 is still the first thing to do on the laptop.
 The permission broker's first version arrives in Slice 6, before any sensing beyond her own windows and cursor.
 
 | Slice | Name | Size | Demo |

@@ -7,5 +7,21 @@ Rust engine crates. Rules (ADR-0004, ADR-0003):
 - Domain crates depend on shared type crates, not on each other. `runtime` wires them together.
 - `unsafe` is denied workspace-wide. Only `platform-win` (Slice 1) may allow it, behind a safe API.
 
+Current crates:
+
+| Crate | Purpose |
+|---|---|
+| `sim` | Needs and emotions advanced lazily over elapsed time; threshold crossings; input journal; snapshot and restore (Slice 2a) |
+| `engine-cli` | Headless host. `engine-cli simulate` fast-forwards days of simulated life and prints the curves |
+| `engine-core` | Placeholder that proved CI in Slice 0. Delete once a second real crate has shipped |
+
+Try it:
+
+```
+cargo run -p engine-cli -- simulate \
+  --profile characters/default-maid/profile/simulation.json \
+  --schedule crates/engine-cli/fixtures/demo-schedule.json --days 7
+```
+
 Planned crates (names are suggestions): `runtime`, `sim`, `activities`, `director`, `memory`, `perception`,
 `platform-win`, `mind`, `voice`, `permissions`, `tools`, `profile`, `scripting`, `store`, `egress`, `ipc`.

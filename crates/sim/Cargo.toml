@@ -1,0 +1,13 @@
+[package]
+name = "sim"
+description = "Character simulation core: needs and emotions that advance lazily over elapsed time (ADR-0010)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

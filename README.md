@@ -3,15 +3,15 @@
 A Windows desktop virtual AI companion: a configurable 3D VRM character who lives on your desktop with an
 ongoing simulated life (needs, emotions, habits, memory) and uses an AI model as one of her faculties.
 
-> **Status: planning complete, Slice 0 (ground) in progress.** There is no product code yet.
-> Read `docs/README.md` first.
+> **Status: planning complete, Slice 0 (ground) in progress, Slice 2a (simulation core) built.**
+> There is no app yet; the engine runs headless through `engine-cli`. Read `docs/README.md` first.
 
 ## What this repository contains
 
 | Path | Purpose |
 |---|---|
 | `docs/` | Vision, architecture, ADRs, slice plans, guides, security policy, measurements |
-| `crates/` | Rust engine crates (Tauri-agnostic). Currently one placeholder crate that proves CI |
+| `crates/` | Rust engine crates (Tauri-agnostic): `sim` (simulation core), `engine-cli` (headless host), a CI placeholder |
 | `apps/` | The Tauri app (Stage and Companion windows). Empty until Slice 1 |
 | `packages/` | TypeScript packages (renderer, UI, generated contracts). Empty until Slice 1 |
 | `characters/` | Character packs (data only, no large binaries). `default-maid` holds draft profile data |
