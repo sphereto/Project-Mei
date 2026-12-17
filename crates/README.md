@@ -13,6 +13,8 @@ Current crates:
 |---|---|
 | `sim` | Needs and emotions advanced lazily over elapsed time; threshold crossings; input journal; snapshot and restore (Slice 2a) |
 | `engine-cli` | Headless host. `engine-cli simulate` fast-forwards days of simulated life and prints the curves |
+| `overlay-core` | Pure logic for the Stage window: hit-map shapes, click-through state machine, cursor sampling rate (Slice 1) |
+| `platform-win` | Win32 adapters behind safe functions; the only crate allowed `unsafe` (Slice 1) |
 | `engine-core` | Placeholder that proved CI in Slice 0. Delete once a second real crate has shipped |
 
 Try it:

@@ -1,0 +1,49 @@
+import { createHost } from "./host";
+import { PlaceholderCharacter } from "./placeholder";
+import { resolveQuality } from "./presets";
+import { Stage } from "./stage";
+import { VrmCharacter } from "./vrm";
+import type { Character } from "./character";
+
+async function main(): Promise<void> {
+  const host = await createHost();
+  const options = await host.options();
+  // Anything that goes wrong should reach the terminal, because the Stage window shows no console.
+  window.addEventListener("error", (e) => host.log(`error: ${e.message}`));
+  window.addEventListener("unhandledrejection", (e) => host.log(`unhandled rejection: ${String(e.reason)}`));
+  host.log(`renderer started (${navigator.userAgent})`);
+  const canvas = document.getElementById("stage") as HTMLCanvasElement;
+  const debugCanvas = document.getElementById("debug") as HTMLCanvasElement;
+  if (!options.debug) debugCanvas.remove();
+
+  let stage: Stage;
+  try {
+    stage = new Stage({
+      canvas,
+      debugCanvas: options.debug ? debugCanvas : null,
+      host,
+      quality: resolveQuality(options.quality),
+    });
+  } catch (error) {
+    host.log(`could not start WebGL: ${String(error)}`);
+    throw error;
+  }
+
+  const character = await loadCharacter(host);
+  host.log(`character: ${character.label}`);
+  stage.setCharacter(character);
+  stage.start();
+}
+
+/** Loads the development VRM if there is one, otherwise shows the placeholder figure. */
+async function loadCharacter(host: Awaited<ReturnType<typeof createHost>>): Promise<Character> {
+  try {
+    const bytes = await host.loadModel();
+    if (bytes) return await VrmCharacter.fromBuffer(bytes);
+  } catch (error) {
+    console.error("model could not be loaded, using the placeholder figure:", error);
+  }
+  return new PlaceholderCharacter();
+}
+
+main().catch((error) => console.error("Stage failed to start:", error));

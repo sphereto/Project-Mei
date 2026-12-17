@@ -20,6 +20,6 @@
 | Provider tests | Use the mock and record-replay providers (ADR-0030); real providers only in labeled checks | CI and manual |
 
 Hosted runners have no interactive desktop or real GPU. Overlay, click-through, audio and rendering cost are
-verified manually on the reference laptop using the checklist in each slice charter.
+verified by running the app on a Windows machine, using the short checklist in each slice file.
 
 Every slice adds tests for new logic before the slice is done.

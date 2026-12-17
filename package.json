@@ -1,0 +1,12 @@
+{
+  "name": "desktop-companion",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": { "onlyBuiltDependencies": ["esbuild"] },
+  "scripts": {
+    "stage:dev": "pnpm --filter @companion/stage-app tauri dev",
+    "stage:build": "pnpm --filter @companion/stage-app tauri build",
+    "web:dev": "pnpm --filter @companion/stage dev",
+    "web:check": "pnpm --filter @companion/stage typecheck && pnpm --filter @companion/stage test && pnpm --filter @companion/stage build"
+  }
+}

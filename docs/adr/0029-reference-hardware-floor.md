@@ -1,5 +1,5 @@
 # ADR-0029: This laptop is the performance floor
-Status: Accepted (hardware); Accepted (by default) (budgets and defaults)
+Status: Superseded by ADR-0035
 Date: 2026-12-16
 Supersedes / Related: v0.3 section 19; planning addendum M
 

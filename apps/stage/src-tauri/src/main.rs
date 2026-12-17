@@ -1,0 +1,350 @@
+//! The Stage: a transparent, monitor-sized, click-through window that hosts the character renderer.
+//!
+//! This file is glue. The decisions live in `overlay-core` (when to accept the mouse, how often to sample)
+//! and the Win32 calls live in `platform-win`. What happens here:
+//!
+//! 1. Create the window: transparent, no frame, always on top, no taskbar button, never takes focus.
+//! 2. Keep a background thread that watches the global cursor and flips the window between "mouse falls
+//!    through" and "mouse lands on her" using the hit-map the renderer publishes.
+//! 3. Stream the cursor position to the renderer (so she can look at it even while clicks fall through).
+//! 4. Hide the window while a full-screen app is in front.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use overlay_core::{ClickThrough, HitMap, Shape, sample_interval_ms, should_hide};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::ipc::Response;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{
+    AppHandle, Emitter, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+
+const STAGE: &str = "stage";
+
+/// Set `COMPANION_LOG=1` to print what the native side is doing (first-run checks, debugging).
+fn logging() -> bool {
+    std::env::var_os("COMPANION_LOG").is_some()
+}
+
+/// State shared between the command handlers (called by the renderer) and the cursor thread.
+#[derive(Default)]
+struct Shared {
+    hit_map: HitMap,
+    /// The renderer has drawn a frame; the window may be shown.
+    ready: bool,
+    /// A full-screen app is in front; the window is hidden.
+    hidden: bool,
+}
+
+type SharedState = Arc<Mutex<Shared>>;
+
+/// Locks the shared state. If another thread panicked while holding the lock we still want to carry on,
+/// because the data (a list of shapes and two flags) cannot be left half-updated in a harmful way.
+fn lock(shared: &SharedState) -> MutexGuard<'_, Shared> {
+    shared
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Serialize, Clone)]
+struct CursorEvent {
+    /// Logical (CSS) pixels from the Stage window's top-left corner. May be outside the window.
+    x: f64,
+    y: f64,
+}
+
+#[derive(Serialize, Clone)]
+struct VisibilityEvent {
+    visible: bool,
+}
+
+// ---- commands the renderer can call ------------------------------------------------------------------
+
+/// The renderer publishes where she is (in CSS pixels) whenever it changes.
+#[tauri::command]
+fn set_hit_shapes(shapes: Vec<Shape>, state: State<'_, SharedState>) {
+    if logging() {
+        eprintln!("[stage] hit-map updated: {} shapes", shapes.len());
+    }
+    lock(&state).hit_map = HitMap::new(shapes);
+}
+
+/// The renderer has drawn its first frame. Show the window, unless a full-screen app is in front.
+#[tauri::command]
+fn stage_ready(window: WebviewWindow, state: State<'_, SharedState>) {
+    if logging() {
+        eprintln!("[stage] renderer drew its first frame; showing window");
+    }
+    let mut shared = lock(&state);
+    shared.ready = true;
+    if !shared.hidden {
+        let _ = window.show();
+    }
+}
+
+#[derive(Serialize)]
+struct RendererOptions {
+    debug: bool,
+    quality: Option<String>,
+}
+
+/// Start-up options for the renderer, taken from `COMPANION_DEBUG=1` and `COMPANION_QUALITY=low|medium|high`.
+#[tauri::command]
+fn renderer_options() -> RendererOptions {
+    RendererOptions {
+        debug: std::env::var_os("COMPANION_DEBUG").is_some(),
+        quality: std::env::var("COMPANION_QUALITY").ok(),
+    }
+}
+
+/// Lets the renderer print to the terminal that started the app (errors would otherwise be invisible, because
+/// the Stage window has no developer tools in normal use).
+#[tauri::command]
+fn renderer_log(message: String) {
+    eprintln!("[renderer] {message}");
+}
+
+/// Reads the development model from `assets-local/model.vrm` (or `COMPANION_MODEL`) as raw bytes.
+/// The renderer falls back to a placeholder figure when this fails.
+#[tauri::command]
+fn read_dev_model() -> Result<Response, String> {
+    let path = find_dev_model().ok_or("no model found (put one at assets-local/model.vrm)")?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(Response::new(bytes))
+}
+
+fn find_dev_model() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("COMPANION_MODEL") {
+        return Some(PathBuf::from(explicit));
+    }
+    // Walk up from the working directory and from the executable until `assets-local/model.vrm` appears.
+    let starts = [std::env::current_dir().ok(), std::env::current_exe().ok()];
+    for start in starts.into_iter().flatten() {
+        for dir in start.ancestors() {
+            let candidate = dir.join("assets-local").join("model.vrm");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+// ---- window setup ------------------------------------------------------------------------------------
+
+fn create_stage(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Error>> {
+    let monitor = app.primary_monitor()?.ok_or("no primary monitor")?;
+    let position = *monitor.position();
+    let size = *monitor.size();
+
+    let window = WebviewWindowBuilder::new(app, STAGE, WebviewUrl::App("index.html".into()))
+        .title("Stage")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focusable(false)
+        .visible(false) // shown by `stage_ready` once the first frame exists
+        .build()?;
+
+    window.set_position(PhysicalPosition::new(position.x, position.y))?;
+    // One pixel short of the monitor height. A borderless window that exactly covers a monitor can be treated
+    // by Windows as a full-screen app, which would hide the taskbar and make us hide ourselves.
+    window.set_size(PhysicalSize::new(size.width, size.height.saturating_sub(1)))?;
+    // Click-through is switched on by the cursor thread once the window is shown (some platforms cannot do it
+    // for a window that is not on screen yet).
+    Ok(window)
+}
+
+fn add_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    // The Stage has no taskbar button and no frame, so the tray menu is the way to quit.
+    let quit = MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&quit])?;
+    let mut builder = TrayIconBuilder::new()
+        .tooltip("Desktop Companion")
+        .menu(&menu)
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "quit" {
+                app.exit(0);
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+// ---- the cursor thread -------------------------------------------------------------------------------
+
+/// Window origin and scale, cached because asking for them hops to the UI thread.
+struct WindowGeometry {
+    origin_x: f64,
+    origin_y: f64,
+    scale: f64,
+}
+
+fn read_geometry(window: &WebviewWindow) -> WindowGeometry {
+    let origin = window
+        .outer_position()
+        .unwrap_or(PhysicalPosition::new(0, 0));
+    WindowGeometry {
+        origin_x: f64::from(origin.x),
+        origin_y: f64::from(origin.y),
+        scale: window.scale_factor().unwrap_or(1.0),
+    }
+}
+
+fn global_cursor(window: &WebviewWindow) -> Option<(f64, f64)> {
+    if let Some((x, y)) = platform_win::cursor_position() {
+        return Some((f64::from(x), f64::from(y)));
+    }
+    // Fallback for non-Windows development machines.
+    window.cursor_position().ok().map(|p| (p.x, p.y))
+}
+
+fn run_cursor_loop(window: WebviewWindow, shared: SharedState) {
+    let started = Instant::now();
+    let mut click = ClickThrough::new();
+    let mut geometry = read_geometry(&window);
+    let mut last_slow_check = Instant::now();
+    let mut last_emit = Instant::now();
+    let mut last_sent: Option<(f64, f64)> = None;
+    let mut hidden = false;
+    let mut click_through_initialized = false;
+
+    loop {
+        let now = Instant::now();
+
+        // Once a second: geometry (monitor changes), full-screen check, re-assert always-on-top.
+        if now.duration_since(last_slow_check) >= Duration::from_secs(1) {
+            last_slow_check = now;
+            geometry = read_geometry(&window);
+            let hide = should_hide(platform_win::foreground_state());
+            if hide != hidden {
+                hidden = hide;
+                apply_visibility(&window, &shared, hidden);
+            }
+            if !hidden {
+                let _ = window.set_always_on_top(true);
+            }
+        }
+        if hidden {
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+
+        if !click_through_initialized {
+            if !lock(&shared).ready {
+                thread::sleep(Duration::from_millis(30));
+                continue;
+            }
+            // First frame is up: start in pass-through so the window never steals clicks it does not need.
+            if let Err(e) = window.set_ignore_cursor_events(true) {
+                eprintln!("could not enable click-through: {e}");
+            }
+            click_through_initialized = true;
+        }
+
+        let Some((cx, cy)) = global_cursor(&window) else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let x = (cx - geometry.origin_x) / geometry.scale;
+        let y = (cy - geometry.origin_y) / geometry.scale;
+
+        let (over_her, distance) = {
+            let shared = lock(&shared);
+            (shared.hit_map.contains(x, y), shared.hit_map.distance(x, y))
+        };
+        let button_down = platform_win::any_mouse_button_down();
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if let Some(ignore) = click.update(elapsed_ms, over_her, button_down) {
+            if logging() {
+                eprintln!(
+                    "[stage] click-through {} (mode {:?})",
+                    if ignore { "ON" } else { "OFF" },
+                    click.mode()
+                );
+            }
+            if let Err(e) = window.set_ignore_cursor_events(ignore) {
+                eprintln!("could not change click-through: {e}");
+            }
+        }
+
+        // Stream the position for gaze, at most about 60 times a second and only when it moved.
+        let moved = last_sent != Some((x, y));
+        if moved && now.duration_since(last_emit) >= Duration::from_millis(16) {
+            last_emit = now;
+            last_sent = Some((x, y));
+            let _ = window.emit("cursor", CursorEvent { x, y });
+        }
+
+        thread::sleep(Duration::from_millis(sample_interval_ms(
+            distance,
+            click.mode(),
+            false,
+        )));
+    }
+}
+
+fn apply_visibility(window: &WebviewWindow, shared: &SharedState, hide: bool) {
+    let ready = {
+        let mut shared = lock(shared);
+        shared.hidden = hide;
+        shared.ready
+    };
+    // Tell the renderer first so it can stop drawing before the window disappears.
+    if logging() {
+        eprintln!(
+            "[stage] full-screen app {}; window {}",
+            if hide { "in front" } else { "gone" },
+            if hide { "hidden" } else { "shown" }
+        );
+    }
+    let _ = window.emit("visibility", VisibilityEvent { visible: !hide });
+    if hide {
+        let _ = window.hide();
+    } else if ready {
+        let _ = window.show();
+    }
+}
+
+fn main() {
+    let shared: SharedState = Arc::new(Mutex::new(Shared::default()));
+
+    tauri::Builder::default()
+        .manage(shared.clone())
+        .invoke_handler(tauri::generate_handler![set_hit_shapes, stage_ready, read_dev_model, renderer_log, renderer_options])
+        .setup(move |app| {
+            let handle = app.handle();
+            let window = create_stage(handle)?;
+            if let Err(e) = add_tray(handle) {
+                eprintln!("warning: no tray icon, use Task Manager or COMPANION_AUTOQUIT_SECS to exit: {e}");
+            }
+
+            let cursor_window = window.clone();
+            let cursor_shared = shared.clone();
+            thread::spawn(move || run_cursor_loop(cursor_window, cursor_shared));
+
+            // For smoke tests and first-run checks: exit by itself after N seconds.
+            if let Some(secs) = std::env::var("COMPANION_AUTOQUIT_SECS").ok().and_then(|s| s.parse().ok()) {
+                let quit_handle = handle.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(secs));
+                    quit_handle.exit(0);
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running the Stage");
+}

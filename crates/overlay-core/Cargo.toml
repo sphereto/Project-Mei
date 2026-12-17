@@ -1,0 +1,15 @@
+[package]
+name = "overlay-core"
+description = "Pure logic for the transparent Stage window: hit-map shapes, click-through state machine, cursor sampling rate. No Tauri, no Win32."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,126 @@
+import * as THREE from "three";
+import type { BodySegment, Character, CharacterInput } from "./character";
+import { TARGET_HEIGHT_M } from "./character";
+
+/**
+ * A figure made of simple shapes. It stands in until a real model is available (assets-local/model.vrm), and it
+ * exercises the same paths: breathing, head turn, eye movement, blinking and a hit-map.
+ */
+export class PlaceholderCharacter implements Character {
+  readonly root = new THREE.Group();
+  readonly label = "placeholder figure";
+
+  private readonly head = new THREE.Group();
+  private readonly torso: THREE.Mesh;
+  private readonly eyes: THREE.Mesh[] = [];
+  private readonly pupils: THREE.Mesh[] = [];
+  private readonly disposables: Array<{ dispose(): void }> = [];
+
+  constructor() {
+    const skin = this.material(0xf2cfb6);
+    const dress = this.material(0x3b4a6b);
+    const apron = this.material(0xf4f1ea);
+    const hair = this.material(0x5a3a2e);
+    const white = this.material(0xffffff);
+    const dark = this.material(0x1d1d2b);
+
+    // Feet at y = 0, total height about 1.6 m.
+    this.torso = this.mesh(new THREE.CapsuleGeometry(0.17, 0.42, 6, 16), dress);
+    this.torso.position.y = 0.98;
+    this.root.add(this.torso);
+
+    const apronMesh = this.mesh(new THREE.BoxGeometry(0.22, 0.4, 0.02), apron);
+    apronMesh.position.set(0, -0.02, 0.17);
+    this.torso.add(apronMesh);
+
+    const skirt = this.mesh(new THREE.CylinderGeometry(0.2, 0.34, 0.4, 24), dress);
+    skirt.position.y = 0.62;
+    this.root.add(skirt);
+
+    for (const side of [-1, 1]) {
+      const leg = this.mesh(new THREE.CapsuleGeometry(0.055, 0.34, 4, 10), skin);
+      leg.position.set(side * 0.09, 0.2, 0);
+      this.root.add(leg);
+      const arm = this.mesh(new THREE.CapsuleGeometry(0.045, 0.4, 4, 10), skin);
+      arm.position.set(side * 0.25, 0.98, 0);
+      arm.rotation.z = side * 0.12;
+      this.root.add(arm);
+    }
+
+    // Head group pivots at the neck so turning looks natural.
+    this.head.position.set(0, 1.36, 0);
+    this.root.add(this.head);
+    const face = this.mesh(new THREE.SphereGeometry(0.13, 28, 20), skin);
+    face.position.y = 0.12;
+    this.head.add(face);
+    const hairCap = this.mesh(new THREE.SphereGeometry(0.14, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.55), hair);
+    hairCap.position.y = 0.135;
+    this.head.add(hairCap);
+    const hairBack = this.mesh(new THREE.SphereGeometry(0.134, 24, 16), hair);
+    hairBack.position.set(0, 0.115, -0.05);
+    this.head.add(hairBack);
+
+    for (const side of [-1, 1]) {
+      const eye = this.mesh(new THREE.SphereGeometry(0.03, 16, 12), white);
+      eye.position.set(side * 0.05, 0.13, 0.105);
+      this.head.add(eye);
+      this.eyes.push(eye);
+      const pupil = this.mesh(new THREE.SphereGeometry(0.016, 12, 10), dark);
+      pupil.position.set(0, 0, 0.022);
+      eye.add(pupil);
+      this.pupils.push(pupil);
+    }
+
+    // Scale to the standard height (the figure above is already close; this keeps one rule for all models).
+    const height = new THREE.Box3().setFromObject(this.root).getSize(new THREE.Vector3()).y;
+    this.root.scale.setScalar(TARGET_HEIGHT_M / height);
+  }
+
+  private material(color: number): THREE.MeshStandardMaterial {
+    const m = new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0 });
+    this.disposables.push(m);
+    return m;
+  }
+
+  private mesh(geometry: THREE.BufferGeometry, material: THREE.Material): THREE.Mesh {
+    this.disposables.push(geometry);
+    return new THREE.Mesh(geometry, material);
+  }
+
+  headPosition(target: THREE.Vector3): THREE.Vector3 {
+    return this.head.localToWorld(target.set(0, 0.12, 0));
+  }
+
+  update(input: CharacterInput): void {
+    // Head takes most of the turn; the pupils take a little extra so the eyes lead the head.
+    this.head.rotation.set(input.gaze.pitch * 0.6, input.gaze.yaw * 0.6, 0);
+    for (const pupil of this.pupils) {
+      pupil.position.x = THREE.MathUtils.clamp(input.gaze.yaw * 0.012, -0.012, 0.012);
+      pupil.position.y = THREE.MathUtils.clamp(-input.gaze.pitch * 0.012, -0.012, 0.012);
+    }
+    // Blink by flattening the eyes.
+    for (const eye of this.eyes) eye.scale.y = Math.max(0.08, 1 - input.blink);
+    // Breathing swells the torso a little.
+    this.torso.scale.set(1 + input.breath * 0.012, 1 + input.breath * 0.01, 1 + input.breath * 0.02);
+  }
+
+  segments(): BodySegment[] {
+    this.root.updateMatrixWorld(true);
+    const scale = this.root.scale.x;
+    const world = (x: number, y: number, z = 0) => this.root.localToWorld(new THREE.Vector3(x, y, z));
+    const head = this.head.localToWorld(new THREE.Vector3(0, 0.12, 0));
+    return [
+      { a: head, b: this.head.localToWorld(new THREE.Vector3(0, 0.14, 0)), radius: 0.16 * scale },
+      { a: world(0, 1.25), b: world(0, 0.8), radius: 0.2 * scale },
+      { a: world(0, 0.8), b: world(0, 0.55), radius: 0.32 * scale },
+      { a: world(-0.09, 0.4), b: world(-0.09, 0.03), radius: 0.08 * scale },
+      { a: world(0.09, 0.4), b: world(0.09, 0.03), radius: 0.08 * scale },
+      { a: world(-0.26, 1.15), b: world(-0.28, 0.8), radius: 0.07 * scale },
+      { a: world(0.26, 1.15), b: world(0.28, 0.8), radius: 0.07 * scale },
+    ];
+  }
+
+  dispose(): void {
+    for (const d of this.disposables) d.dispose();
+  }
+}

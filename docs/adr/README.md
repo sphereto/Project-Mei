@@ -44,9 +44,10 @@ supersede them with a new ADR.
 | 0026 | Public-release readiness constraints | Proposed |
 | 0027 | Animation authored by you; semantic slots; validation | Accepted |
 | 0028 | Default character presence and initiative profile | Accepted (by default) |
-| 0029 | This laptop is the performance floor | Accepted |
+| 0029 | This laptop is the performance floor | Superseded by ADR-0035 |
 | 0030 | A mock and record-replay provider for development | Accepted (by default) |
 | 0031 | Development model and shipped model are separate | Accepted |
 | 0032 | Profile files are JSON, schema-validated, UI-edited | Accepted (by default) |
-| 0033 | Graphics presets (Potato, Low, Medium, High, Max) and render tiers | Proposed |
+| 0033 | Graphics presets (Potato, Low, Medium, High, Max) and render tiers | Superseded by ADR-0035 |
 | 0034 | Development-only tolerance for VRM 0.x | Proposed |
+| 0035 | Lean delivery: no hardware gating, no measurement ceremony | Accepted |

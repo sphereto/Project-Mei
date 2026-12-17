@@ -1,0 +1,101 @@
+// The bridge between the renderer and whatever hosts it: the Tauri shell (real use) or a plain browser tab
+// (development and tests). The rest of the code only talks to this interface.
+
+import type { Shape } from "./hitmap";
+
+export interface CursorPoint {
+  x: number;
+  y: number;
+}
+
+export interface RendererOptions {
+  debug: boolean;
+  quality: string | null;
+}
+
+export interface Host {
+  readonly kind: "tauri" | "browser";
+  /** Cursor position in CSS pixels from the window's top-left, even while clicks fall through. */
+  onCursor(callback: (point: CursorPoint) => void): void;
+  /** Called with false when a full-screen app is in front, true when she may draw again. */
+  onVisibility(callback: (visible: boolean) => void): void;
+  /** Tells the native side where she is, so it knows when to accept mouse input. */
+  publishHitShapes(shapes: Shape[]): void;
+  /** The first frame is on screen; the native side may show the window. */
+  ready(): void;
+  /** Start-up options: from environment variables in the app, from the query string in a browser tab. */
+  options(): Promise<RendererOptions>;
+  /** Sends a line to the terminal that started the app (the Stage window has no visible console). */
+  log(message: string): void;
+  /** Raw bytes of the development model, or null when there is none. */
+  loadModel(): Promise<ArrayBuffer | null>;
+}
+
+interface TauriWindow {
+  __TAURI_INTERNALS__?: unknown;
+}
+
+export async function createHost(): Promise<Host> {
+  const native = (window as unknown as TauriWindow).__TAURI_INTERNALS__ !== undefined;
+  return native ? createTauriHost() : createBrowserHost();
+}
+
+async function createTauriHost(): Promise<Host> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  return {
+    kind: "tauri",
+    onCursor(callback) {
+      void listen<CursorPoint>("cursor", (event) => callback(event.payload));
+    },
+    onVisibility(callback) {
+      void listen<{ visible: boolean }>("visibility", (event) => callback(event.payload.visible));
+    },
+    publishHitShapes(shapes) {
+      void invoke("set_hit_shapes", { shapes });
+    },
+    ready() {
+      void invoke("stage_ready");
+    },
+    log(message) {
+      void invoke("renderer_log", { message });
+    },
+    async options() {
+      return invoke<RendererOptions>("renderer_options");
+    },
+    async loadModel() {
+      try {
+        return await invoke<ArrayBuffer>("read_dev_model");
+      } catch {
+        return null; // no model on disk: the placeholder figure is used
+      }
+    },
+  };
+}
+
+function createBrowserHost(): Host {
+  const params = new URLSearchParams(window.location.search);
+  return {
+    kind: "browser",
+    onCursor(callback) {
+      window.addEventListener("pointermove", (e) => callback({ x: e.clientX, y: e.clientY }));
+    },
+    onVisibility(callback) {
+      document.addEventListener("visibilitychange", () => callback(!document.hidden));
+    },
+    publishHitShapes() {},
+    ready() {},
+    log(message) {
+      console.log(message);
+    },
+    async options() {
+      return { debug: params.get("debug") === "1", quality: params.get("quality") };
+    },
+    async loadModel() {
+      const url = params.get("model");
+      if (!url) return null;
+      const response = await fetch(url);
+      return response.ok ? response.arrayBuffer() : null;
+    },
+  };
+}

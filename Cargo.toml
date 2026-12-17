@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# The Tauri app has its own workspace so Linux CI never needs webkit or a Windows SDK.
+exclude = ["apps"]
 
 [workspace.package]
 edition = "2024"

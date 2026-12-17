@@ -1,0 +1,25 @@
+[package]
+name = "platform-win"
+description = "Win32 adapters behind safe functions. The only crate in the workspace allowed to use unsafe (ADR-0004, docs/guides/rust-learning.md)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+overlay-core = { path = "../overlay-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = [
+  "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+# This crate opts out of the workspace-wide `unsafe_code = "deny"`. Keep every `unsafe` block small, next to a
+# comment saying why it is sound, and wrapped so callers never see it.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

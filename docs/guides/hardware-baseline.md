@@ -1,26 +1,9 @@
-# Hardware baseline procedure
+# Measuring performance (optional)
 
-Reference machine: HP EliteBook 850 G3, Intel Core i7-6500U (2 cores, 4 threads), 8 GB DDR4, Intel HD
-Graphics 520, 516 GB SSD, 1080p display, Windows 10. It is also the development machine.
+ADR-0035 removed performance gating. Nothing in the plan requires a measurement run. If the Stage feels slow
+or your fan spins up:
 
-## Facts to record once
-
-Windows build (`winver`), display scale, GPU and driver version and date, WebView2 runtime version, free RAM at
-idle, free disk, battery health, power plan.
-
-## Procedure
-
-For each render tier (ACTIVE, IDLE, RESTING, SLEEP) and each graphics preset, on AC and on battery:
-
-1. Fixed scene (spinning cube first, then the model). Fixed display brightness. Other apps closed.
-2. Two minutes of warm-up, five minutes of recording.
-3. Record: process CPU for the app and all WebView2 processes; GPU engine utilization per process; working
-   set memory; frame time p50, p95 and p99.
-4. Use Windows Performance Monitor counters, with Task Manager as a cross-check.
-5. Save a summary in `docs/measurements/` using `results-template.md`. Raw dumps go in
-   `docs/measurements/raw/` (git-ignored).
-
-## Interpretation
-
-Budgets are expressed as increments over the baseline (empty transparent overlay with a trivial scene). Targets
-in the specification are proposals, not guarantees; Slice 1 turns them into measured limits.
+1. Open Task Manager and compare the app and its `msedgewebview2.exe` processes at the three graphics presets.
+2. Try `low`, then lower the render scale in `packages/stage/src/presets.ts`.
+3. If it is still too heavy, write down the numbers in `docs/measurements/` using `results-template.md` and
+   consider topology C (a smaller window while she stands still, see `windowing-and-overlay.md`).

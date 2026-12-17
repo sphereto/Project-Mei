@@ -59,7 +59,6 @@ multi-user or online features; multi-monitor; mobile.
 - VRM-only characters; packs configurable, validated and versioned; props, accessories and material variants
   allowed; no hardcoded animation names or personality assumptions.
 - Renderer graphics presets: Potato, Low, Medium, High, Max (ADR-0033).
-- Lightweight on the reference laptop (HP EliteBook 850 G3, i7-6500U, 8 GB RAM, Intel HD Graphics 520, 1080p,
-  Windows 10). Measurable budgets, no invented guarantees.
+- Lightweight: render tiers and graphics presets keep a character that is always on screen cheap (ADR-0035).
 - Bring-your-own API key; Anthropic preferred; any LLM API supported; default spend cap $5.
 - You author the animations; GitHub is the CI.

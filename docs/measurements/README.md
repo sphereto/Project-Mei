@@ -1,6 +1,6 @@
 # Measurements
 
-Summaries of measured results live here (hardware baseline, per-slice performance, spike results). Raw dumps
+Optional place for measurement notes (ADR-0035: nothing is gated on them). Raw dumps
 go in `raw/` (git-ignored). Compare each slice against earlier results so regressions are visible.
 
 Files:

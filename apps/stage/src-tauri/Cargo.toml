@@ -1,0 +1,22 @@
+[package]
+name = "stage-app"
+description = "The Stage: a transparent, click-through desktop window that hosts the character renderer (Slice 1)."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The app is its own workspace so the engine workspace builds on any machine without webkit or a Windows SDK.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+overlay-core = { path = "../../../crates/overlay-core" }
+platform-win = { path = "../../../crates/platform-win" }
+
+[lints.rust]
+unsafe_code = "deny"

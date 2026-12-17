@@ -1,5 +1,5 @@
 # ADR-0033: Graphics presets (Potato, Low, Medium, High, Max) and render tiers
-Status: Proposed
+Status: Superseded by ADR-0035
 Date: 2026-12-16
 Supersedes / Related: ADR-0029, ADR-0007; docs/architecture/graphics-presets.md
 

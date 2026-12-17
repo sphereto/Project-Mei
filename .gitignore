@@ -38,3 +38,7 @@ Thumbs.db
 
 # Measurements that contain machine-specific raw dumps
 /docs/measurements/raw/
+
+# Tauri app build output
+apps/stage/src-tauri/target/
+apps/stage/src-tauri/gen/

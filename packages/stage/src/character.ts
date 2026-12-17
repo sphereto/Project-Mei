@@ -1,0 +1,40 @@
+import type * as THREE from "three";
+
+/** What the stage tells a character every frame. */
+export interface CharacterInput {
+  /** Seconds since the previous update. */
+  dt: number;
+  /** Seconds since start, for slow cycles. */
+  time: number;
+  /** Where to look, in radians. */
+  gaze: { yaw: number; pitch: number };
+  /** 0 open to 1 closed. */
+  blink: number;
+  /** 0 to 1 breathing wave. */
+  breath: number;
+  /** World-space point to look at, for models with their own eye tracking. */
+  lookTarget: THREE.Vector3;
+}
+
+/** A body segment in world space; the stage projects these to screen to build the hit-map. */
+export interface BodySegment {
+  a: THREE.Vector3;
+  b: THREE.Vector3;
+  /** Radius in world units. The stage's world units are screen pixels. */
+  radius: number;
+}
+
+/** Anything that can stand on the stage: the placeholder figure or a loaded VRM. */
+export interface Character {
+  readonly root: THREE.Object3D;
+  /** Human-readable description for the debug HUD. */
+  readonly label: string;
+  /** World position of the head, used as the gaze origin. */
+  headPosition(target: THREE.Vector3): THREE.Vector3;
+  update(input: CharacterInput): void;
+  segments(): BodySegment[];
+  dispose(): void;
+}
+
+/** The height every character is scaled to, in meters. */
+export const TARGET_HEIGHT_M = 1.6;

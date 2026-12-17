@@ -37,7 +37,19 @@ Put your development model and other large or third-party assets in `assets-loca
 commit them or upload them to CI. Record each in `docs/measurements/asset-ledger.md` (name, SHA-256, source,
 license summary).
 
-## Power and measurement hygiene
+## Running the Stage (Slice 1)
 
-For any performance measurement: fixed display brightness, other apps closed, two minutes warm-up, five
-minutes recording, AC and battery runs separately. See `hardware-baseline.md`.
+```
+pnpm install
+pnpm stage:dev                 # Tauri app with hot reload; she appears bottom-right
+pnpm web:dev                   # just the renderer in a browser tab: http://localhost:1420/?debug=1
+```
+
+- Quit from the tray icon (menu: Quit Companion). The Stage has no frame and no taskbar button.
+- `COMPANION_LOG=1` prints what the native side is doing (click-through changes, hit-map updates). Renderer
+  errors always print to the terminal.
+- `COMPANION_AUTOQUIT_SECS=30` makes the app exit by itself.
+- `COMPANION_MODEL=C:\path\model.vrm` loads a model from anywhere; otherwise `assets-local/model.vrm`.
+- `COMPANION_DEBUG=1` outlines the hit-map in green and shows model, fps and render tier in the corner.
+  `COMPANION_QUALITY=low|medium|high` picks a graphics preset. In a browser tab use `?debug=1&quality=low`.
+- Performance: nothing is gated (ADR-0035). If it feels slow, see `hardware-baseline.md`.
