@@ -35,5 +35,25 @@
       "speedPxPerSecond": 100,
       "minDistancePx": 200
     }
-  ]
+  ],
+  "states": {
+    "held": {
+      "contexts": [
+        "awake",
+        "active"
+      ]
+    },
+    "falling": {
+      "contexts": [
+        "awake",
+        "active"
+      ]
+    },
+    "hidden": {
+      "contexts": [
+        "awake",
+        "resting"
+      ]
+    }
+  }
 }

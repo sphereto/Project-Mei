@@ -1,26 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { BodyClock, floorFor, poseAt, walkPhase, type BodyView, type Directive } from "./locomotion";
+import { BodyClock, edgeInsets, floorFor, poseAt, walkPhase, type BodyView, type Directive } from "./locomotion";
 
 const walk: Directive = { type: "goTo", fromX: 100, toX: 500, speedPxPerS: 50, startMs: 1000 };
 
 describe("poseAt", () => {
   it("stands where it is told", () => {
-    expect(poseAt({ type: "stand", x: 321 }, 99999)).toEqual({ x: 321, walking: false, direction: 0 });
+    expect(poseAt({ type: "stand", x: 321 }, 99999)).toMatchObject({ x: 321, walking: false, direction: 0, mode: "free" });
   });
 
   it("walks right at the given speed", () => {
-    expect(poseAt(walk, 1000)).toEqual({ x: 100, walking: true, direction: 1 });
-    expect(poseAt(walk, 3000)).toEqual({ x: 200, walking: true, direction: 1 });
+    expect(poseAt(walk, 1000)).toMatchObject({ x: 100, walking: true, direction: 1 });
+    expect(poseAt(walk, 3000)).toMatchObject({ x: 200, walking: true, direction: 1 });
   });
 
   it("walks left", () => {
     const left: Directive = { type: "goTo", fromX: 500, toX: 100, speedPxPerS: 50, startMs: 0 };
-    expect(poseAt(left, 2000)).toEqual({ x: 400, walking: true, direction: -1 });
+    expect(poseAt(left, 2000)).toMatchObject({ x: 400, walking: true, direction: -1 });
   });
 
   it("stops at the destination and stays there", () => {
-    expect(poseAt(walk, 1000 + 8000)).toEqual({ x: 500, walking: false, direction: 0 });
-    expect(poseAt(walk, 1_000_000)).toEqual({ x: 500, walking: false, direction: 0 });
+    expect(poseAt(walk, 1000 + 8000)).toMatchObject({ x: 500, walking: false, direction: 0 });
+    expect(poseAt(walk, 1_000_000)).toMatchObject({ x: 500, walking: false, direction: 0 });
   });
 
   it("does not move backwards before the start time", () => {
@@ -36,7 +36,7 @@ describe("BodyClock", () => {
   const view = (nowMs: number, directive: Directive): BodyView => ({
     nowMs,
     activity: "x",
-    floor: { minX: 0, maxX: 1000 },
+    floor: { minX: 0, maxX: 1000, hideInset: 0, peekInset: 0 },
     directive,
   });
 
@@ -75,7 +75,7 @@ describe("BodyClock", () => {
 
 describe("floorFor and walkPhase", () => {
   it("leaves margins on both sides", () => {
-    expect(floorFor(1920, 140, 170)).toEqual({ minX: 140, maxX: 1750 });
+    expect(floorFor(1920, 140, 170)).toMatchObject({ minX: 140, maxX: 1750 });
   });
 
   it("never returns an inverted floor on a tiny window", () => {
@@ -86,5 +86,32 @@ describe("floorFor and walkPhase", () => {
   it("makes one cycle per stride length", () => {
     expect(walkPhase(0)).toBe(0);
     expect(walkPhase(1.1)).toBeCloseTo(Math.PI * 2, 9);
+  });
+});
+
+describe("being handled", () => {
+  it("holds her where she was picked up", () => {
+    expect(poseAt({ type: "held", x: 640 }, 5)).toMatchObject({ x: 640, y: 0, mode: "held", walking: false });
+  });
+
+  it("falls with gravity and then is free on the floor", () => {
+    const fall: Directive = { type: "fall", x: 300, fromY: 400, gravityPxPerS2: 2500, startMs: 1000 };
+    expect(poseAt(fall, 1000)).toMatchObject({ x: 300, y: 400, mode: "falling" });
+    // After 0.4 s she has dropped 0.5 * 2500 * 0.16 = 200 px.
+    expect(poseAt(fall, 1400).y).toBeCloseTo(200, 6);
+    expect(poseAt(fall, 5000)).toMatchObject({ y: 0, mode: "free" });
+  });
+
+  it("hides turned toward the screen and slides out when peeking", () => {
+    const left: Directive = { type: "hide", side: "left", hiddenX: -35, peekX: 30, peeking: false };
+    expect(poseAt(left, 0)).toMatchObject({ x: -35, mode: "hidden", direction: 1, peeking: false });
+    expect(poseAt({ ...left, peeking: true } as Directive, 0)).toMatchObject({ x: 30, peeking: true });
+    const right: Directive = { type: "hide", side: "right", hiddenX: 1635, peekX: 1570, peeking: false };
+    expect(poseAt(right, 0)).toMatchObject({ x: 1635, direction: -1 });
+  });
+
+  it("works out insets so a sliver or a peek stays on screen", () => {
+    // 170 px margin, 60 px half body: hidden centre at 25 - 60 = -35 px, so 205 px beyond the floor's end.
+    expect(edgeInsets(170, 60, 25, 90)).toEqual({ hideInset: 205, peekInset: 140 });
   });
 });

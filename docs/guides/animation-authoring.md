@@ -34,15 +34,15 @@ weight shift, slightly delayed reactions for the airheaded quality, no snappy ca
 | Slice 3a | `idle.stand` variants | +2 | Loop | 6 to 10 s | Different weight shift and hand positions |
 | Slice 3a | `locomotion.walk` | 1 | Loop, in place | 1 to 2 s cycle | Slow, upright, short stride; no root motion |
 | Slice 3a | `idle.look_around` | 1 to 2 | One-shot | 3 to 5 s | Gaze and head lead the body |
-| Slice 3b | `posture.sit_down`, `posture.sit_idle`, `posture.stand_up` | 1 each | Transition, loop, transition | 1.5 to 2.5 s, 6 to 10 s | Sitting on a surface edge |
-| Slice 3b | `sleep.seated`, `sleep.wake` | 1 each | Loop, transition | 8 to 12 s | Seated or leaning sleep with a slow head droop (she sleeps visibly on screen) |
-| Slice 3b | `reaction.pat`, `reaction.poke`, `reaction.shy` | 1 each | One-shot | 0.6 to 3 s | Pat may be additive; shy is hands to cheeks |
+| Slice 3d | `posture.sit_down`, `posture.sit_idle`, `posture.stand_up` | 1 each | Transition, loop, transition | 1.5 to 2.5 s, 6 to 10 s | Sitting on a surface edge |
+| Slice 3d | `sleep.seated`, `sleep.wake` | 1 each | Loop, transition | 8 to 12 s | Seated or leaning sleep with a slow head droop (she sleeps visibly on screen) |
+| Slice 3d | `reaction.pat`, `reaction.poke`, `reaction.shy` | 1 each | One-shot | 0.6 to 3 s | Pat may be additive; shy is hands to cheeks |
 | Slice 3b | `held.dangle`, `fall.loop`, `fall.land` | 1 each | Loop, loop, one-shot | 1 to 4 s | Physical band; short and clear |
-| Slice 3b | `rest.stretch`, `fidget.apron`, `zone_out` | 1 each | One-shot | 3 to 8 s | Optional; zone out is a vacant stare |
+| Slice 3d | `rest.stretch`, `fidget.apron`, `zone_out` | 1 each | One-shot | 3 to 8 s | Optional; zone out is a vacant stare |
 | Slice 4 | `gesture.talk` | 3 | One-shot, low amplitude | 2 to 4 s | Hands near the apron |
 | Slice 4 | `gesture.nod`, `gesture.shake_head`, `gesture.think` | 1 each | One-shot | 1 to 3 s | Think holds a hand near the chin |
 | Slice 4 | `greet.curtsy`, `gesture.soft_laugh`, `react.surprise` | 1 each | One-shot | 1 to 3 s | Character-flavored |
-| Slice 6 | `sit.edge`, `peek.edge`, `observe.screen` | 1 each | Loop, hold, hold | 2 to 8 s | Legs dangling, leaning out from an edge |
+| Slice 3b and 3c | `sit.edge`, `peek.edge`, `observe.screen` | 1 each | Loop, hold, hold | 2 to 8 s | Legs dangling, leaning out from an edge |
 | Slice 8 | `listen.attentive` | 1 | Loop | 4 to 8 s | Small head tilt |
 
 Expressions (VRM 1.0): required presets `happy`, `angry`, `sad`, `relaxed`, `surprised`, `aa`, `ih`, `ou`,

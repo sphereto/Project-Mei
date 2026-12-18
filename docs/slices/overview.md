@@ -10,7 +10,11 @@ Slice 0 Ground
                                                            ▼
                                            Slice 3a She is driven by the brain
                                                            ▼
-                                           Slice 3b She reacts
+                                           Slice 3b She can be moved (drag, fall, hide at the edge, peek)
+                                                           ▼
+                                           Slice 3c She perches (sits on window title bars)
+                                                           ▼
+                                           Slice 3d She reacts
                                                            ▼
                                            Slice 4 She speaks
                          ┌─────────────────────┬───────────┴──────────┐
@@ -28,7 +32,8 @@ Slice 1 first (largest platform risk, cheap to fail early). If an overlay spike 
 Status: Slice 1 is built and verified as far as Linux allows (it still needs its first run on Windows; see the
 checklist in `slice-01-she-appears.md`). Slice 2 increment 2a (simulation core) is built too.
 Slice 3a increment 1 (the brain drives her walking; closing the Stage does not stop her) is built; see
-`slice-03a-driven-by-the-brain.md`.
+`slice-03a-driven-by-the-brain.md`. Slice 3b increment 1 (drag, fall, hide at the edge, peek) is built; see
+`slice-03b-she-can-be-moved.md`.
 The permission broker's first version arrives in Slice 6, before any sensing beyond her own windows and cursor.
 
 | Slice | Name | Size | Demo |
@@ -37,7 +42,9 @@ The permission broker's first version arrives in Slice 6, before any sensing bey
 | 1 | She appears | L | Transparent Stage shows the VRM, click-through works, gaze follows cursor, hides under fullscreen apps, three graphics presets |
 | 2 | She has a pulse | M to L | `engine-cli simulate --days 7` prints plausible curves; restart restores; replay is identical; encrypted store builds |
 | 3a | She is driven by the brain | L | Engine drives wander on the taskbar; closing the Stage does not stop her; reattach resumes |
-| 3b | She reacts | L | Sits, rests, sleeps visibly; pat, poke, drag, throw reactions; reaction ladders |
+| 3b | She can be moved | M | Drag her anywhere; she dangles, falls and lands; drop her at a side of the screen and she hides there; hover the mouse near and she peeks out; click the sliver to bring her out |
+| 3c | She perches | M | She sits on the title bar of a window and goes with it when it moves; if the window closes or minimizes she drops to the next surface or the floor; can also be dragged onto a title bar |
+| 3d | She reacts | L | Sits, rests, sleeps visibly; pat, poke, throw reactions; reaction ladders |
 | 4 | She speaks | L | Chat with subtitles and gestures; budget meter; mock and real provider; offline phrase-bank fallback |
 | 5 | She remembers | L | Recall across days; memory browser; archive and recall |
 | 6 | She notices | M to L | Reacts to app switches at Aware level; sits on window edges; permission broker v1 |

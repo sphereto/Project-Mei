@@ -7,11 +7,27 @@
 export interface Floor {
   minX: number;
   maxX: number;
+  /** Hidden: her centre sits this far beyond the end of the floor. */
+  hideInset: number;
+  /** Peeking: her centre sits this far beyond the end of the floor. */
+  peekInset: number;
 }
+
+export type Side = "left" | "right";
 
 export type Directive =
   | { type: "goTo"; fromX: number; toX: number; speedPxPerS: number; startMs: number }
-  | { type: "stand"; x: number };
+  | { type: "stand"; x: number }
+  | { type: "held"; x: number }
+  | { type: "fall"; x: number; fromY: number; gravityPxPerS2: number; startMs: number }
+  | { type: "hide"; side: Side; hiddenX: number; peekX: number; peeking: boolean };
+
+/** What the Stage tells the engine about the user's hands on her. */
+export type BodyEvent =
+  | { type: "grab"; x: number }
+  | { type: "drop"; x: number; y: number }
+  | { type: "poke" }
+  | { type: "pointerNear"; near: boolean };
 
 /** What the engine sends when a Stage attaches. */
 export interface BodyView {
@@ -31,20 +47,42 @@ export interface EngineEvent {
 export interface Pose {
   /** Position along the floor, in Stage pixels. */
   x: number;
+  /** Height of her feet above the floor, in Stage pixels (nonzero only while falling). */
+  y: number;
   walking: boolean;
-  /** -1 walking left, 1 walking right, 0 standing. */
+  /** -1 walking left, 1 walking right, 0 standing. While hiding: the way she faces (toward the screen). */
   direction: -1 | 0 | 1;
+  /** `free`: on the floor; `held`: the user has her (the Stage places her); `falling`; `hidden`: at the screen edge. */
+  mode: "free" | "held" | "falling" | "hidden";
+  /** Hidden and sliding out to look at the pointer. */
+  peeking: boolean;
 }
 
 /** Position, and whether she is still walking, at an engine time. */
 export function poseAt(directive: Directive, engineMs: number): Pose {
-  if (directive.type === "stand") return { x: directive.x, walking: false, direction: 0 };
+  const base = { y: 0, walking: false, direction: 0 as const, mode: "free" as const, peeking: false };
+  if (directive.type === "stand") return { ...base, x: directive.x };
+  if (directive.type === "held") return { ...base, x: directive.x, mode: "held" };
+  if (directive.type === "fall") {
+    const t = Math.max(0, (engineMs - directive.startMs) / 1000);
+    const y = Math.max(0, directive.fromY - 0.5 * directive.gravityPxPerS2 * t * t);
+    return { ...base, x: directive.x, y, mode: y > 0 ? "falling" : "free" };
+  }
+  if (directive.type === "hide") {
+    return {
+      ...base,
+      x: directive.peeking ? directive.peekX : directive.hiddenX,
+      direction: directive.side === "left" ? 1 : -1,
+      mode: "hidden",
+      peeking: directive.peeking,
+    };
+  }
   const { fromX, toX, speedPxPerS, startMs } = directive;
   const total = Math.abs(toX - fromX);
   const sign = Math.sign(toX - fromX);
   const travelled = Math.max(0, ((engineMs - startMs) / 1000) * speedPxPerS);
-  if (travelled >= total || sign === 0) return { x: toX, walking: false, direction: 0 };
-  return { x: fromX + sign * travelled, walking: true, direction: sign > 0 ? 1 : -1 };
+  if (travelled >= total || sign === 0) return { ...base, x: toX };
+  return { ...base, x: fromX + sign * travelled, walking: true, direction: sign > 0 ? 1 : -1 };
 }
 
 /**
@@ -87,9 +125,23 @@ export class BodyClock {
 }
 
 /** The floor a Stage of this width offers: from a left margin to where she used to stand on the right. */
-export function floorFor(width: number, leftMarginPx: number, rightMarginPx: number): Floor {
+export function floorFor(
+  width: number,
+  leftMarginPx: number,
+  rightMarginPx: number,
+  hideInset = 0,
+  peekInset = 0,
+): Floor {
   const maxX = Math.max(leftMarginPx, width - rightMarginPx);
-  return { minX: Math.min(leftMarginPx, maxX), maxX };
+  return { minX: Math.min(leftMarginPx, maxX), maxX, hideInset, peekInset };
+}
+
+/**
+ * How far past the end of the floor her centre goes to hide or peek, so that `sliverPx` (hidden) or `peekPx`
+ * (peeking) of her body stays on screen. The floor margin is the distance from the screen edge to the end of the floor.
+ */
+export function edgeInsets(marginPx: number, halfBodyPx: number, sliverPx: number, peekPx: number) {
+  return { hideInset: marginPx + halfBodyPx - sliverPx, peekInset: marginPx + halfBodyPx - peekPx };
 }
 
 /** One full walk cycle (left step plus right step) covers this many meters. */

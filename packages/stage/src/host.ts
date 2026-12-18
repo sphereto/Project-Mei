@@ -2,7 +2,7 @@
 // (development and tests). The rest of the code only talks to this interface.
 
 import type { Shape } from "./hitmap";
-import type { BodyView, Directive, EngineEvent, Floor } from "./locomotion";
+import type { BodyEvent, BodyView, Directive, EngineEvent, Floor } from "./locomotion";
 
 export interface CursorPoint {
   x: number;
@@ -34,6 +34,8 @@ export interface Host {
   engineAttach(floor: Floor): Promise<BodyView | null>;
   /** Called whenever the engine starts a new activity. */
   onEngineEvent(callback: (event: EngineEvent) => void): void;
+  /** Tells the engine what the user did to her (picked her up, let go, poked her, came near). */
+  bodyEvent(event: BodyEvent): void;
 }
 
 interface TauriWindow {
@@ -77,7 +79,12 @@ async function createTauriHost(): Promise<Host> {
     },
     async engineAttach(floor) {
       try {
-        return await invoke<BodyView>("engine_attach", { minX: floor.minX, maxX: floor.maxX });
+        return await invoke<BodyView>("engine_attach", {
+          minX: floor.minX,
+          maxX: floor.maxX,
+          hideInset: floor.hideInset,
+          peekInset: floor.peekInset,
+        });
       } catch (error) {
         void invoke("renderer_log", { message: `engine attach failed: ${String(error)}` });
         return null;
@@ -85,6 +92,9 @@ async function createTauriHost(): Promise<Host> {
     },
     onEngineEvent(callback) {
       void listen<EngineEvent>("engine-event", (event) => callback(event.payload));
+    },
+    bodyEvent(event) {
+      void invoke("engine_body_event", { event });
     },
   };
 }
@@ -114,15 +124,29 @@ function createBrowserHost(): Host {
       return response.ok ? response.arrayBuffer() : null;
     },
     // A browser tab has no engine. `?walk=1` plays a back-and-forth walk so the animation can be looked at;
-    // without it she just stands at the right-hand end of the floor.
+    // `?demo=hide|peek` (left edge) or `?demo=hideRight|peekRight` shows her hiding; without any of these she just
+    // stands at the right-hand end of the floor.
     async engineAttach(floor) {
       const startMs = 0;
-      const directive: Directive =
-        params.get("walk") === "1"
-          ? { type: "goTo", fromX: floor.minX, toX: floor.maxX, speedPxPerS: 100, startMs }
-          : { type: "stand", x: floor.maxX };
+      const demo = params.get("demo");
+      let directive: Directive = { type: "stand", x: floor.maxX };
+      if (params.get("walk") === "1") {
+        directive = { type: "goTo", fromX: floor.minX, toX: floor.maxX, speedPxPerS: 100, startMs };
+      } else if (demo) {
+        const side = demo.endsWith("Right") ? "right" : "left";
+        const sign = side === "left" ? -1 : 1;
+        const edge = side === "left" ? floor.minX : floor.maxX;
+        directive = {
+          type: "hide",
+          side,
+          hiddenX: edge + sign * floor.hideInset,
+          peekX: edge + sign * floor.peekInset,
+          peeking: demo.startsWith("peek"),
+        };
+      }
       return { nowMs: startMs, activity: "browser", floor, directive };
     },
     onEngineEvent() {},
+    bodyEvent() {},
   };
 }

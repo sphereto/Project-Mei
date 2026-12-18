@@ -16,5 +16,5 @@ Updated at the end of each slice. Ratings are judgment calls.
 | R10 | Prompt injection through screen content | Medium | High | Taint rule, trusted prompts, command tiers, audit | 9 |
 | R11 | Third-party model license limits distribution | Certain | Medium | ADR-0031: local-only; plan an original or licensed default model before any release | 11 |
 | R12 | Free API quotas and training-on-prompts terms | High | Low | Mock and record-replay provider; synthetic data only with free tiers | 4 |
-| R15 | Simulation feels arbitrary or repetitive | Medium | Medium | Explainability traces, soak tests, simulation preview, needs-led defaults | 2, 3b |
+| R15 | Simulation feels arbitrary or repetitive | Medium | Medium | Explainability traces, soak tests, simulation preview, needs-led defaults | 2, 3d |
 | R16 | Animation throughput limits slice delivery | Medium | Medium | Per-slice animation drops; availability report; procedural reflexes cover gaps | all |

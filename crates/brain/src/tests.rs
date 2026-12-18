@@ -10,10 +10,7 @@ fn profiles() -> (SimProfile, ActivitiesProfile) {
 }
 
 fn floor() -> Floor {
-    Floor {
-        min_x: 0.0,
-        max_x: 1800.0,
-    }
+    Floor::new(0.0, 1800.0)
 }
 
 fn new_brain(seed: u64) -> (Brain, Vec<Event>) {
@@ -106,7 +103,7 @@ fn restore_rejects_foreign_snapshot() {
     let (mut a, _) = new_brain(5);
     a.advance_to(1000);
     let mut snap = a.snapshot();
-    snap.current.index = 99;
+    snap.current.doing = Doing::Activity(99);
     let (sim, acts) = profiles();
     assert!(Brain::restore(sim, acts, snap).is_err());
 }
@@ -156,6 +153,7 @@ fn she_stays_on_the_floor_and_walks_continuously() {
                 last_x = walk_position(from_x, to_x, speed_px_per_s, start_ms, u64::MAX);
                 assert!((last_x - to_x).abs() < 1e-6);
             }
+            other => panic!("she is only handled when the user does it: {other:?}"),
         }
     }
     assert!(walks > 5, "she should wander sometimes, got {walks}");
@@ -206,7 +204,7 @@ fn needs_change_what_she_wants() {
                     rng: Rng::new(seed),
                     floor: floor(),
                     current: Current {
-                        index: 0,
+                        doing: Doing::Activity(0),
                         started_ms: 0,
                         ends_ms: 0,
                         directive: Directive::Stand { x: 900.0 },
@@ -228,15 +226,7 @@ fn needs_change_what_she_wants() {
 #[test]
 fn tiny_floor_means_she_only_stands() {
     let (sim, acts) = profiles();
-    let (mut brain, _) = Brain::new(
-        sim,
-        acts,
-        9,
-        Floor {
-            min_x: 0.0,
-            max_x: 100.0,
-        },
-    );
+    let (mut brain, _) = Brain::new(sim, acts, 9, Floor::new(0.0, 100.0));
     for e in brain.advance_to(HOUR) {
         assert!(matches!(e.directive, Directive::Stand { .. }), "{e:?}");
     }
@@ -250,10 +240,7 @@ fn changing_the_floor_pulls_her_inside_and_she_chooses_again() {
         brain.set_floor(floor()).is_none(),
         "same floor changes nothing"
     );
-    let narrow = Floor {
-        min_x: 0.0,
-        max_x: 300.0,
-    };
+    let narrow = Floor::new(0.0, 300.0);
     let event = brain.set_floor(narrow).expect("a new decision");
     assert_eq!(event.at_ms, brain.now_ms());
     assert!(brain.position_at(brain.now_ms()) <= 300.0);
@@ -261,6 +248,7 @@ fn changing_the_floor_pulls_her_inside_and_she_chooses_again() {
         match e.directive {
             Directive::Stand { x } => assert!(x <= 300.0),
             Directive::GoTo { to_x, .. } => assert!(to_x <= 300.0),
+            other => panic!("unexpected {other:?}"),
         }
     }
 }
@@ -315,4 +303,269 @@ fn shipped_character_is_calm_but_not_a_statue() {
             share * 100.0
         );
     }
+}
+
+// ----- being handled -----
+
+fn dir(e: &Event) -> &Directive {
+    &e.directive
+}
+
+#[test]
+fn grab_holds_her_and_holding_has_no_deadline() {
+    let (mut brain, _) = new_brain(1);
+    let e = brain.grab(5_000, 640.0);
+    assert_eq!(e.activity, "held");
+    assert_eq!(*dir(&e), Directive::Held { x: 640.0 });
+    assert!(brain.is_held());
+    assert_eq!(brain.next_deadline_ms(), u64::MAX);
+    // A day passes; nothing changes while she is held.
+    assert!(brain.advance_to(24 * HOUR).is_empty());
+    assert!(brain.is_held());
+}
+
+#[test]
+fn drop_in_the_air_falls_then_lands_and_carries_on() {
+    let (mut brain, _) = new_brain(1);
+    brain.grab(1_000, 900.0);
+    let e = brain.drop_at(2_000, 900.0, 400.0);
+    let Directive::Fall {
+        x,
+        from_y,
+        gravity_px_per_s2,
+        start_ms,
+    } = *dir(&e)
+    else {
+        panic!("expected a fall, got {e:?}");
+    };
+    assert_eq!((x, from_y, start_ms), (900.0, 400.0, 2_000));
+    // 400 px at 2500 px/s^2 takes sqrt(2 * 400 / 2500) = 0.566 s.
+    let expected = ((2.0 * from_y / gravity_px_per_s2).sqrt() * 1000.0).ceil() as u64;
+    assert_eq!(brain.next_deadline_ms(), 2_000 + expected);
+    let events = brain.advance_to(10_000);
+    assert!(!events.is_empty());
+    assert_eq!(
+        events[0].at_ms,
+        2_000 + expected,
+        "she lands exactly when the fall ends"
+    );
+    assert!(
+        matches!(events[0].directive, Directive::Stand { x } | Directive::GoTo { from_x: x, .. } if (x - 900.0).abs() < 1e-9)
+    );
+}
+
+#[test]
+fn dropping_on_the_floor_lands_immediately() {
+    let (mut brain, _) = new_brain(1);
+    brain.grab(1_000, 900.0);
+    let e = brain.drop_at(1_500, 900.0, 0.5);
+    assert_ne!(e.activity, "falling");
+    assert!(!brain.is_held());
+}
+
+#[test]
+fn drop_inside_the_floor_is_clamped_to_it() {
+    let (mut brain, _) = new_brain(1);
+    // The floor is 0..1800; 20 px beyond the left end is inside the edge zone only if more than 70 px out.
+    brain.grab(1_000, -20.0);
+    let e = brain.drop_at(1_100, -20.0, 0.0);
+    assert!(
+        matches!(e.directive, Directive::Stand { x } | Directive::GoTo { from_x: x, .. } if x == 0.0),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn landing_near_an_edge_hides_her_there() {
+    // A floor with margins like the real Stage's, so "near the edge" is a place that exists on screen.
+    let (sim, acts) = profiles();
+    let (mut brain2, _) = Brain::new(sim, acts, 1, Floor::new(170.0, 1430.0));
+    brain2.grab(1_000, 60.0);
+    let e = brain2.drop_at(1_200, 60.0, 0.0);
+    assert_eq!(e.activity, "hidden");
+    assert_eq!(
+        *dir(&e),
+        Directive::Hide {
+            side: Side::Left,
+            hidden_x: -35.0,
+            peek_x: 30.0,
+            peeking: false
+        }
+    );
+    brain2.grab(2_000, 1520.0);
+    let e = brain2.drop_at(2_100, 1520.0, 300.0);
+    brain2.advance_to(5_000);
+    assert_eq!(e.activity, "falling");
+    assert_eq!(brain2.activity_id(), "hidden", "falls first, then hides");
+    assert!(
+        matches!(brain2.view().directive, Directive::Hide { side: Side::Right, hidden_x, .. } if hidden_x == 1635.0)
+    );
+}
+
+fn hidden_brain() -> Brain {
+    let (sim, acts) = profiles();
+    let (mut brain, _) = Brain::new(sim, acts, 1, Floor::new(170.0, 1430.0));
+    brain.grab(1_000, 60.0);
+    brain.drop_at(1_100, 60.0, 0.0);
+    brain
+}
+
+#[test]
+fn hidden_she_stays_hidden_and_peeks_when_the_pointer_comes_near() {
+    let mut brain = hidden_brain();
+    assert!(brain.advance_to(HOUR).is_empty(), "nothing wakes her");
+    assert_eq!(brain.position_at(HOUR), -35.0);
+    let e = brain.pointer_near(HOUR + 10, true).expect("peeks");
+    assert!(matches!(e.directive, Directive::Hide { peeking: true, .. }));
+    assert_eq!(brain.position_at(HOUR + 10), 30.0);
+    assert!(
+        brain.pointer_near(HOUR + 20, true).is_none(),
+        "no change, no event"
+    );
+    let e = brain.pointer_near(HOUR + 30, false).expect("hides again");
+    assert!(matches!(
+        e.directive,
+        Directive::Hide { peeking: false, .. }
+    ));
+}
+
+#[test]
+fn poking_a_hidden_her_brings_her_out_walking_inward() {
+    let mut brain = hidden_brain();
+    brain.pointer_near(5_000, true);
+    let e = brain.poke(6_000).expect("comes out");
+    let Directive::GoTo {
+        from_x,
+        to_x,
+        speed_px_per_s,
+        start_ms,
+    } = e.directive
+    else {
+        panic!("expected a walk, got {e:?}");
+    };
+    assert_eq!(
+        (from_x, start_ms),
+        (30.0, 6_000),
+        "starts from where she was peeking"
+    );
+    assert!(
+        (170.0 + 150.0 - 1e-9..=170.0 + 500.0 + 1e-9).contains(&to_x),
+        "{to_x}"
+    );
+    assert!(speed_px_per_s > 0.0);
+    // And she is an ordinary activity again afterwards.
+    let events = brain.advance_to(60_000);
+    assert!(!events.is_empty());
+    assert!(!matches!(events[0].directive, Directive::Hide { .. }));
+}
+
+#[test]
+fn poking_a_standing_her_does_nothing_yet() {
+    let (mut brain, _) = new_brain(1);
+    assert!(brain.poke(1_000).is_none());
+    assert!(brain.pointer_near(1_100, true).is_none());
+}
+
+#[test]
+fn hiding_is_restful() {
+    let mut brain = hidden_brain();
+    let before = brain.sim_state().needs["restfulness"];
+    brain.advance_to(HOUR);
+    assert!(brain.sim_state().needs["restfulness"] > before);
+}
+
+#[test]
+fn a_floor_change_keeps_her_hidden_on_the_same_side() {
+    let mut brain = hidden_brain();
+    brain.pointer_near(3_000, true);
+    let e = brain
+        .set_floor(Floor::new(170.0, 1750.0))
+        .expect("re-places her");
+    assert!(matches!(
+        e.directive,
+        Directive::Hide {
+            side: Side::Left,
+            peeking: true,
+            ..
+        }
+    ));
+    brain.pointer_near(4_000, false);
+    let e = brain.set_floor(Floor::new(170.0, 1500.0)).unwrap();
+    assert!(matches!(
+        e.directive,
+        Directive::Hide {
+            side: Side::Left,
+            peeking: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_floor_change_does_not_interrupt_being_held() {
+    let (mut brain, _) = new_brain(1);
+    brain.grab(1_000, 500.0);
+    assert!(brain.set_floor(Floor::new(0.0, 1000.0)).is_none());
+    assert!(brain.is_held());
+}
+
+#[test]
+fn a_stage_that_went_away_while_holding_her_lets_her_go() {
+    let (mut brain, _) = new_brain(1);
+    brain.grab(1_000, 500.0);
+    let e = brain.release_if_held(2_000).expect("released");
+    assert_ne!(e.activity, "held");
+    assert!(brain.release_if_held(2_001).is_none());
+}
+
+#[test]
+fn handled_states_survive_snapshot_and_restore() {
+    let mut brain = hidden_brain();
+    brain.pointer_near(2_000, true);
+    let json = serde_json::to_string(&brain.snapshot()).unwrap();
+    let (sim, acts) = profiles();
+    let mut restored = Brain::restore(sim, acts, serde_json::from_str(&json).unwrap()).unwrap();
+    assert_eq!(restored.view(), brain.view());
+    assert_eq!(restored.poke(3_000), brain.poke(3_000));
+}
+
+#[test]
+fn directives_use_the_names_the_stage_expects() {
+    let hide = Directive::Hide {
+        side: Side::Left,
+        hidden_x: -35.0,
+        peek_x: 30.0,
+        peeking: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&hide).unwrap(),
+        r#"{"type":"hide","side":"left","hiddenX":-35.0,"peekX":30.0,"peeking":true}"#
+    );
+    let fall = Directive::Fall {
+        x: 1.0,
+        from_y: 2.0,
+        gravity_px_per_s2: 3.0,
+        start_ms: 4,
+    };
+    assert_eq!(
+        serde_json::to_string(&fall).unwrap(),
+        r#"{"type":"fall","x":1.0,"fromY":2.0,"gravityPxPerS2":3.0,"startMs":4}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Directive::Held { x: 5.0 }).unwrap(),
+        r#"{"type":"held","x":5.0}"#
+    );
+}
+
+#[test]
+fn she_can_be_dragged_out_of_hiding_and_put_down_elsewhere() {
+    let mut brain = hidden_brain();
+    brain.pointer_near(2_000, true);
+    let e = brain.grab(3_000, 30.0);
+    assert_eq!(*dir(&e), Directive::Held { x: 30.0 });
+    let e = brain.drop_at(4_000, 800.0, 0.0);
+    assert!(
+        matches!(e.directive, Directive::Stand { x } | Directive::GoTo { from_x: x, .. } if x == 800.0),
+        "{e:?}"
+    );
 }

@@ -18,8 +18,23 @@ const SIM_JSON: &str = include_str!("../../../../characters/default-maid/profile
 const ACTIVITIES_JSON: &str =
     include_str!("../../../../characters/default-maid/profile/activities.json");
 
+/// What the Stage reports about the user's hands on her. Positions are Stage pixels; `y` is height above the floor.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum BodyEvent {
+    /// The user picked her up (pressed on her and moved far enough to count as a drag).
+    Grab { x: f64 },
+    /// The user let go.
+    Drop { x: f64, y: f64 },
+    /// A press on her that did not turn into a drag.
+    Poke,
+    /// The pointer came within peeking distance of her (or left it again).
+    PointerNear { near: bool },
+}
+
 /// What the rest of the app can ask the engine to do.
 enum Command {
+    Body(BodyEvent),
     /// A Stage came up (or was resized) and reports how much floor it has. Answer with where she is.
     Attach {
         floor: Floor,
@@ -33,6 +48,13 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    /// Passes on something the user did to her. Does not wait: the answer arrives as an `engine-event`.
+    pub fn body_event(&self, event: BodyEvent) -> Result<(), String> {
+        self.commands
+            .send(Command::Body(event))
+            .map_err(|_| "the engine has stopped".to_string())
+    }
+
     /// Reports the floor and returns the body's current state. Blocks for a moment while the engine thread answers.
     pub fn attach(&self, floor: Floor) -> Result<BodyView, String> {
         let (reply, answer) = mpsc::channel();
@@ -55,10 +77,7 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(clock_seed);
     // Until a Stage reports the real screen, assume a common one. The first attach replaces it.
-    let floor = Floor {
-        min_x: 0.0,
-        max_x: 1600.0,
-    };
+    let floor = Floor::new(0.0, 1600.0);
     let (mut brain, _first) = Brain::new(sim_profile, activities, seed, floor);
     let (commands, inbox) = mpsc::channel();
 
@@ -101,7 +120,28 @@ fn run(brain: &mut Brain, inbox: &Receiver<Command>, app: &AppHandle) {
             let _ = app.emit("engine-event", event);
         }
 
-        if let Some(Command::Attach { floor, reply }) = command {
+        if let Some(Command::Body(body)) = command {
+            let now = now_ms();
+            let event = match body {
+                BodyEvent::Grab { x } => Some(brain.grab(now, x)),
+                BodyEvent::Drop { x, y } => Some(brain.drop_at(now, x, y)),
+                BodyEvent::Poke => brain.poke(now),
+                BodyEvent::PointerNear { near } => brain.pointer_near(now, near),
+            };
+            if let Some(event) = event {
+                if crate::logging() {
+                    eprintln!(
+                        "[engine] {body:?}: {} -> {:?}",
+                        event.activity, event.directive
+                    );
+                }
+                let _ = app.emit("engine-event", event);
+            }
+        } else if let Some(Command::Attach { floor, reply }) = command {
+            // A new Stage means nobody is holding her any more.
+            if let Some(event) = brain.release_if_held(now_ms()) {
+                let _ = app.emit("engine-event", event);
+            }
             if let Some(event) = brain.set_floor(floor) {
                 if crate::logging() {
                     eprintln!(

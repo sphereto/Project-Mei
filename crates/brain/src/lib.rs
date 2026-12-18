@@ -1,7 +1,8 @@
 //! The brain: decides what she is doing and keeps the engine-side "virtual body" (embodiment contract).
 //!
-//! Slice 3a scope: two kinds of activity (stand, walk along the floor), chosen by utility scoring with a softmax
-//! (ADR-0012), on top of the simulation core. Everything here is pure and deterministic. There are no threads,
+//! Scope so far: two kinds of activity (stand, walk along the floor), chosen by utility scoring with a softmax
+//! (ADR-0012), on top of the simulation core (Slice 3a); and being handled by the user: picked up, dropped, falling,
+//! hiding at a screen edge and peeking out (Slice 3b). Everything here is pure and deterministic. There are no threads,
 //! clocks or windows: the host tells the brain what time it is and the brain answers with *events* and a
 //! *deadline* (the next moment it needs to be woken up). It never polls.
 //!
@@ -13,7 +14,9 @@ mod rng;
 #[cfg(test)]
 mod tests;
 
-pub use profile::{ActivitiesProfile, ActivityDef, ActivityKind, ProfileError};
+pub use profile::{
+    ActivitiesProfile, ActivityDef, ActivityKind, ForcedStates, ProfileError, StateDef,
+};
 pub use rng::Rng;
 
 use serde::{Deserialize, Serialize};
@@ -22,12 +25,60 @@ use sim::{Sim, SimProfile, SimState};
 /// How many random spots to try before deciding that a wander is not possible on this floor.
 const WANDER_TRIES: u32 = 8;
 
-/// The part of the screen she can walk on, in Stage pixels (CSS pixels of the Stage window) from the left edge.
+/// Gravity for a dropped her, in Stage pixels per second squared (about 1.6 m of body per 0.4 s at 200 px per meter).
+const GRAVITY_PX_PER_S2: f64 = 2500.0;
+/// Dropped this close to (or beyond) the ends of the floor, she goes to hide at the edge instead of landing.
+const EDGE_ZONE_PX: f64 = 70.0;
+/// Below this height a drop counts as already on the floor.
+const LANDED_PX: f64 = 1.0;
+/// When she comes out of hiding she walks this far in from the edge of the floor, at least and at most.
+const EMERGE_DISTANCE_PX: (f64, f64) = (150.0, 500.0);
+
+/// The part of the screen she can walk on, in Stage pixels (CSS pixels of the Stage window) from the left edge,
+/// and where she goes when hiding. Hiding spots are expressed as distances beyond the ends of the floor, because the
+/// Stage knows how wide her body is and how much of it should stay visible.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Floor {
     pub min_x: f64,
     pub max_x: f64,
+    /// Hidden: her centre is this far beyond the end of the floor (only a sliver of her shows).
+    pub hide_inset: f64,
+    /// Peeking: her centre is this far beyond the end of the floor (part of her shows). Less than `hide_inset`.
+    pub peek_inset: f64,
+}
+
+impl Floor {
+    /// A floor with typical hiding distances (for tests and headless runs).
+    pub fn new(min_x: f64, max_x: f64) -> Floor {
+        Floor {
+            min_x,
+            max_x,
+            hide_inset: 205.0,
+            peek_inset: 140.0,
+        }
+    }
+
+    fn hidden_x(&self, side: Side) -> f64 {
+        match side {
+            Side::Left => self.min_x - self.hide_inset,
+            Side::Right => self.max_x + self.hide_inset,
+        }
+    }
+
+    fn peek_x(&self, side: Side) -> f64 {
+        match side {
+            Side::Left => self.min_x - self.peek_inset,
+            Side::Right => self.max_x + self.peek_inset,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    Left,
+    Right,
 }
 
 /// An instruction for the body (a small subset of the embodiment contract's directives).
@@ -47,6 +98,25 @@ pub enum Directive {
     /// Stop and stand here, facing the user.
     #[serde(rename_all = "camelCase")]
     Stand { x: f64 },
+    /// The user is holding her. The Stage positions her at the pointer; `x` is where she was picked up.
+    #[serde(rename_all = "camelCase")]
+    Held { x: f64 },
+    /// Let go in the air: fall straight down. Height above the floor is `from_y - gravity * t^2 / 2`.
+    #[serde(rename_all = "camelCase")]
+    Fall {
+        x: f64,
+        from_y: f64,
+        gravity_px_per_s2: f64,
+        start_ms: u64,
+    },
+    /// Hiding at the edge of the screen. `peeking` slides her out to `peek_x` to look at the pointer.
+    #[serde(rename_all = "camelCase")]
+    Hide {
+        side: Side,
+        hidden_x: f64,
+        peek_x: f64,
+        peeking: bool,
+    },
 }
 
 /// "At this time, she started doing this."
@@ -69,10 +139,19 @@ pub struct BodyView {
     pub directive: Directive,
 }
 
+/// What she is doing: something she chose, or something the user is doing to her.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Doing {
+    /// Index into the activities list.
+    Activity(usize),
+    Held,
+    Falling,
+    Hidden,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Current {
-    /// Index into the activities list.
-    index: usize,
+    doing: Doing,
     started_ms: u64,
     ends_ms: u64,
     directive: Directive,
@@ -109,7 +188,7 @@ impl Brain {
         let sim = Sim::new(sim_profile);
         let start_x = (floor.min_x + floor.max_x) / 2.0;
         let placeholder = Current {
-            index: 0,
+            doing: Doing::Activity(0),
             started_ms: 0,
             ends_ms: 0,
             directive: Directive::Stand { x: start_x },
@@ -132,7 +211,8 @@ impl Brain {
         activities: ActivitiesProfile,
         snapshot: BrainSnapshot,
     ) -> Result<Brain, String> {
-        if snapshot.current.index >= activities.activities.len()
+        let bad_current = matches!(snapshot.current.doing, Doing::Activity(i) if i >= activities.activities.len());
+        if bad_current
             || snapshot
                 .previous
                 .is_some_and(|p| p >= activities.activities.len())
@@ -173,7 +253,16 @@ impl Brain {
     }
 
     pub fn activity_id(&self) -> &str {
-        &self.activities.activities[self.current.index].id
+        match self.current.doing {
+            Doing::Activity(i) => &self.activities.activities[i].id,
+            Doing::Held => "held",
+            Doing::Falling => "falling",
+            Doing::Hidden => "hidden",
+        }
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.current.doing == Doing::Held
     }
 
     /// When the brain next needs to be woken up. The host sleeps until then (or until something else happens).
@@ -191,6 +280,19 @@ impl Brain {
                 speed_px_per_s,
                 start_ms,
             } => walk_position(*from_x, *to_x, *speed_px_per_s, *start_ms, at_ms),
+            Directive::Held { x } | Directive::Fall { x, .. } => *x,
+            Directive::Hide {
+                hidden_x,
+                peek_x,
+                peeking,
+                ..
+            } => {
+                if *peeking {
+                    *peek_x
+                } else {
+                    *hidden_x
+                }
+            }
         }
     }
 
@@ -212,7 +314,12 @@ impl Brain {
             self.run_sim_until(step_to);
             if step_to == self.current.ends_ms {
                 let x = self.position_at(step_to);
-                events.push(self.choose_next(step_to, x));
+                match self.current.doing {
+                    Doing::Activity(_) => events.push(self.choose_next(step_to, x)),
+                    Doing::Falling => events.push(self.land(step_to, x)),
+                    // Being held or hidden has no end time (ends_ms is the far future), so this cannot be reached.
+                    Doing::Held | Doing::Hidden => break,
+                }
             }
         }
         events
@@ -225,9 +332,75 @@ impl Brain {
             return None;
         }
         let now = self.now_ms();
-        let x = self.position_at(now).clamp(floor.min_x, floor.max_x);
         self.floor = floor;
-        Some(self.choose_next(now, x))
+        match self.current.directive {
+            // Hands off: the user is holding her, or she is in the air and lands on whatever floor exists then.
+            Directive::Held { .. } | Directive::Fall { .. } => None,
+            Directive::Hide { side, peeking, .. } => Some(self.hide(now, side, peeking)),
+            _ => {
+                let x = self.position_at(now).clamp(floor.min_x, floor.max_x);
+                Some(self.choose_next(now, x))
+            }
+        }
+    }
+
+    // ----- being handled by the user -----
+
+    /// The user picked her up at `x`. Returns her new state.
+    pub fn grab(&mut self, now_ms: u64, x: f64) -> Event {
+        self.advance_to(now_ms);
+        self.set_current(Doing::Held, now_ms, u64::MAX, Directive::Held { x })
+    }
+
+    /// The user let go at `x`, `y` pixels above the floor. She falls, or lands at once if she is on the floor.
+    pub fn drop_at(&mut self, now_ms: u64, x: f64, y: f64) -> Event {
+        self.advance_to(now_ms);
+        if y <= LANDED_PX {
+            return self.land(now_ms, x);
+        }
+        let fall_ms = ((2.0 * y / GRAVITY_PX_PER_S2).sqrt() * 1000.0).ceil() as u64;
+        let directive = Directive::Fall {
+            x,
+            from_y: y,
+            gravity_px_per_s2: GRAVITY_PX_PER_S2,
+            start_ms: now_ms,
+        };
+        self.set_current(Doing::Falling, now_ms, now_ms + fall_ms.max(1), directive)
+    }
+
+    /// A press on her that was not a drag. Only means something while she is hiding: she comes out.
+    pub fn poke(&mut self, now_ms: u64) -> Option<Event> {
+        self.advance_to(now_ms);
+        let Directive::Hide {
+            side,
+            hidden_x,
+            peek_x,
+            peeking,
+        } = self.current.directive
+        else {
+            return None;
+        };
+        let from_x = if peeking { peek_x } else { hidden_x };
+        Some(self.emerge(now_ms, side, from_x))
+    }
+
+    /// The pointer came near (or went away from) her hiding place.
+    pub fn pointer_near(&mut self, now_ms: u64, near: bool) -> Option<Event> {
+        self.advance_to(now_ms);
+        match self.current.directive {
+            Directive::Hide { side, peeking, .. } if peeking != near => {
+                Some(self.hide(now_ms, side, near))
+            }
+            _ => None,
+        }
+    }
+
+    /// If the Stage went away while she was being held, nobody is holding her any more: she drops.
+    pub fn release_if_held(&mut self, now_ms: u64) -> Option<Event> {
+        match self.current.directive {
+            Directive::Held { x } => Some(self.drop_at(now_ms, x, 0.0)),
+            _ => None,
+        }
     }
 
     // ----- internals -----
@@ -237,11 +410,15 @@ impl Brain {
         if target_ms <= now {
             return;
         }
-        let contexts: Vec<&str> = self.activities.activities[self.current.index]
-            .contexts
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let contexts: Vec<&str> = match self.current.doing {
+            Doing::Activity(i) => &self.activities.activities[i].contexts,
+            Doing::Held => &self.activities.states.held.contexts,
+            Doing::Falling => &self.activities.states.falling.contexts,
+            Doing::Hidden => &self.activities.states.hidden.contexts,
+        }
+        .iter()
+        .map(String::as_str)
+        .collect();
         // Threshold crossings are not used to wake the brain yet (see the slice notes); the sim still reports them.
         let _ = self.sim.advance(&contexts, target_ms - now);
     }
@@ -313,17 +490,78 @@ impl Brain {
         };
 
         self.previous = Some(index);
+        self.set_current(Doing::Activity(index), now_ms, ends_ms, directive)
+    }
+
+    fn set_current(
+        &mut self,
+        doing: Doing,
+        now_ms: u64,
+        ends_ms: u64,
+        directive: Directive,
+    ) -> Event {
         self.current = Current {
-            index,
+            doing,
             started_ms: now_ms,
             ends_ms,
             directive: directive.clone(),
         };
         Event {
             at_ms: now_ms,
-            activity: def.id.clone(),
+            activity: self.activity_id().to_string(),
             directive,
         }
+    }
+
+    /// She touched down at `x`. Near either end of the floor she goes to hide there; otherwise she stands up.
+    fn land(&mut self, now_ms: u64, x: f64) -> Event {
+        if x < self.floor.min_x - EDGE_ZONE_PX {
+            return self.hide(now_ms, Side::Left, false);
+        }
+        if x > self.floor.max_x + EDGE_ZONE_PX {
+            return self.hide(now_ms, Side::Right, false);
+        }
+        let x = x.clamp(self.floor.min_x, self.floor.max_x);
+        self.choose_next(now_ms, x)
+    }
+
+    fn hide(&mut self, now_ms: u64, side: Side, peeking: bool) -> Event {
+        let directive = Directive::Hide {
+            side,
+            hidden_x: self.floor.hidden_x(side),
+            peek_x: self.floor.peek_x(side),
+            peeking,
+        };
+        self.set_current(Doing::Hidden, now_ms, u64::MAX, directive)
+    }
+
+    /// Comes out of hiding: walks in from the edge. Uses the first wander activity's speed.
+    fn emerge(&mut self, now_ms: u64, side: Side, from_x: f64) -> Event {
+        let wander = self
+            .activities
+            .activities
+            .iter()
+            .position(|a| a.kind == ActivityKind::Wander);
+        let speed = wander
+            .and_then(|i| self.activities.activities[i].speed_px_per_second)
+            .unwrap_or(100.0);
+        let inward = self.rng.range(EMERGE_DISTANCE_PX.0, EMERGE_DISTANCE_PX.1);
+        let to_x = match side {
+            Side::Left => (self.floor.min_x + inward).min(self.floor.max_x),
+            Side::Right => (self.floor.max_x - inward).max(self.floor.min_x),
+        };
+        let Some(index) = wander else {
+            return self.choose_next(now_ms, to_x);
+        };
+        let millis = ((to_x - from_x).abs() / speed * 1000.0).ceil().max(1.0) as u64;
+        self.previous = Some(index);
+        let directive = Directive::GoTo {
+            from_x,
+            to_x,
+            speed_px_per_s: speed,
+            start_ms: now_ms,
+        };
+        self.set_current(Doing::Activity(index), now_ms, now_ms + millis, directive)
     }
 
     /// The repeat penalty applies to whatever she was doing just before this decision.

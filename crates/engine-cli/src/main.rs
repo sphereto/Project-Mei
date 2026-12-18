@@ -289,15 +289,8 @@ fn life(args: &[String]) -> Result<(), String> {
         brain::ActivitiesProfile::from_json(&read(activities_path, "--activities")?, &sim_profile)
             .map_err(|e| e.to_string())?;
 
-    let (mut mind, first) = brain::Brain::new(
-        sim_profile,
-        activities,
-        seed,
-        brain::Floor {
-            min_x: 0.0,
-            max_x: floor,
-        },
-    );
+    let (mut mind, first) =
+        brain::Brain::new(sim_profile, activities, seed, brain::Floor::new(0.0, floor));
     let mut events = first;
     events.extend(mind.advance_to(hours * 3_600_000));
 
@@ -312,6 +305,7 @@ fn life(args: &[String]) -> Result<(), String> {
                 walking_ms += end - event.at_ms;
                 format!("walks {from_x:.0} -> {to_x:.0}")
             }
+            other => format!("{other:?}"),
         };
         println!(
             "{:>8.1}s  {:<8} {what}  ({:.1}s)",

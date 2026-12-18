@@ -1,9 +1,9 @@
 import * as THREE from "three";
-import type { Character } from "./character";
+import { TARGET_HEIGHT_M, type Character } from "./character";
 import { capsulesFromSegments, shapesChanged, type Shape } from "./hitmap";
 import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
-import { BodyClock, floorFor, walkPhase, type Floor } from "./locomotion";
+import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Pose } from "./locomotion";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
 /**
@@ -17,12 +17,31 @@ const RIGHT_MARGIN_PX = 170;
 const LEFT_MARGIN_PX = 170;
 /** How far she turns toward her walking direction (3/4 view), in radians. */
 const WALK_TURN = 1.0;
+/** Half the width of her body: how far her centre must be from an edge for her to be just out of sight. */
+const HALF_BODY_PX = 60;
+/** How much of her shows when she is hiding at a screen edge, and when she peeks out. */
+const SLIVER_PX = 25;
+const PEEK_PX = 90;
+/** The pointer counts as near her hiding place inside this distance from the screen edge; it must go farther to leave. */
+const NEAR_EDGE_ENTER_PX = 230;
+const NEAR_EDGE_LEAVE_PX = 330;
+/** A press that moves less than this is a poke, not a drag. */
+const DRAG_THRESHOLD_PX = 6;
 /** Gap between her feet and the bottom of the screen, roughly a taskbar. */
 const FLOOR_MARGIN_PX = 48;
 /** Distance from her at which the pointer counts as "near" for render tiers. */
 const NEAR_PX = 450;
 /** How often the hit-map may be republished (milliseconds). */
 const HIT_PUBLISH_MS = 33;
+
+/** Where to draw her this frame. `y` is the height of her feet above the floor line, in px. */
+interface Placement {
+  x: number;
+  y: number;
+  walking: boolean;
+  direction: number;
+  held: boolean;
+}
 
 export interface StageOptions {
   canvas: HTMLCanvasElement;
@@ -45,6 +64,16 @@ export class Stage {
   private readonly walkBlend = new Smoothed();
   private walkDistanceM = 0;
   private lastX: number | null = null;
+  /** Smooths her slide in and out of hiding, which the engine only describes as "here" or "there". */
+  private readonly slideX = new Smoothed();
+  private wasHidden = false;
+  /** What we last told the engine about the pointer being near her hiding place. */
+  private reportedNear = false;
+  /** The user's hand on her. Null when nobody is holding her. */
+  private drag: { offsetX: number; offsetY: number; active: boolean; startX: number; startY: number } | null = null;
+  /** Where she was last held, in Stage px (x) and px above the floor (y): where she stays until the engine reacts. */
+  private heldAt = { x: 0, y: 0 };
+  private nearTracking = false;
 
   private character: Character | null = null;
   private width = 1;
@@ -93,6 +122,10 @@ export class Stage {
     });
     options.host.onCursor((p) => (this.cursor = p));
     options.host.onEngineEvent((event) => this.body.apply(event));
+    options.canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    options.canvas.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    options.canvas.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    options.canvas.addEventListener("pointercancel", (e) => this.onPointerUp(e));
     options.host.onVisibility((visible) => {
       this.visible = visible;
       if (visible) this.schedule(0);
@@ -113,7 +146,8 @@ export class Stage {
 
   /** The floor this window offers her, in CSS pixels. */
   get floor(): Floor {
-    return floorFor(this.width, LEFT_MARGIN_PX, RIGHT_MARGIN_PX);
+    const { hideInset, peekInset } = edgeInsets(LEFT_MARGIN_PX, HALF_BODY_PX, SLIVER_PX, PEEK_PX);
+    return floorFor(this.width, LEFT_MARGIN_PX, RIGHT_MARGIN_PX, hideInset, peekInset);
   }
 
   /** Asks the engine where she is. Until it answers (or when there is no engine) she stands at the right end. */
@@ -143,6 +177,99 @@ export class Stage {
     character.root.updateMatrixWorld(true);
     // Hair and cloth remember where they were; after a jump they must start from the new place.
     character.resetPhysics();
+  }
+
+  /** Where she is while the user holds her (or has just let go and the engine has not answered yet). */
+  private heldPlacement(): Placement {
+    return { x: this.heldAt.x, y: this.heldAt.y, walking: false, direction: 0, held: true };
+  }
+
+  /** Turns the engine's pose into where to draw her this frame. */
+  private placementFrom(pose: Pose, dt: number): Placement {
+    const hidden = pose.mode === "hidden";
+    let x = pose.x;
+    if (hidden) {
+      // Start the slide from wherever she is now, so hiding and peeking move rather than jump.
+      if (!this.wasHidden) this.slideX.value = (this.character?.root.position.x ?? 0) * PX_PER_METER;
+      x = this.slideX.step(pose.x, dt, 7);
+    } else {
+      this.slideX.value = x;
+    }
+    this.wasHidden = hidden;
+    if (pose.mode === "held") return this.heldPlacement();
+    this.heldAt = { x: pose.x, y: pose.y };
+    return { x, y: pose.y, walking: pose.walking, direction: pose.direction, held: false };
+  }
+
+  /** While she hides, tells the engine when the pointer comes near her edge (and when it goes away again). */
+  private watchPointerNearHiding(pose: Pose | null): void {
+    if (pose?.mode !== "hidden") {
+      this.nearTracking = false;
+      return;
+    }
+    if (!this.nearTracking) {
+      this.nearTracking = true;
+      this.reportedNear = pose.peeking; // what the engine already believes
+    }
+    // While the user presses on her, leave things as they are: that is about to become a poke or a drag.
+    if (this.drag) return;
+    const cursor = this.cursor;
+    let near = false;
+    if (cursor) {
+      const edgeDistance = pose.direction > 0 ? cursor.x : this.width - cursor.x;
+      const bodyTop = this.height - FLOOR_MARGIN_PX - TARGET_HEIGHT_M * PX_PER_METER - 80;
+      const inBand = cursor.y >= bodyTop;
+      const limit = this.reportedNear ? NEAR_EDGE_LEAVE_PX : NEAR_EDGE_ENTER_PX;
+      near = inBand && edgeDistance < limit;
+    }
+    if (near !== this.reportedNear) {
+      this.reportedNear = near;
+      this.options.host.bodyEvent({ type: "pointerNear", near });
+    }
+  }
+
+  private onPointerDown(e: PointerEvent): void {
+    const character = this.character;
+    if (e.button !== 0 || !character || !this.placed) return;
+    const feet = this.toScreen(character.root.position);
+    this.drag = { offsetX: e.clientX - feet.x, offsetY: e.clientY - feet.y, active: false, startX: e.clientX, startY: e.clientY };
+    try {
+      this.options.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Capture is a convenience (the window stays interactive while a button is down anyway).
+    }
+  }
+
+  private onPointerMove(e: PointerEvent): void {
+    const drag = this.drag;
+    if (!drag) return;
+    if (!drag.active) {
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_THRESHOLD_PX) return;
+      drag.active = true;
+      const x = (this.character?.root.position.x ?? 0) * PX_PER_METER;
+      this.options.host.bodyEvent({ type: "grab", x });
+    }
+    const feetX = e.clientX - drag.offsetX;
+    const feetY = e.clientY - drag.offsetY;
+    const bodyPx = TARGET_HEIGHT_M * PX_PER_METER;
+    this.heldAt = {
+      x: Math.min(Math.max(feetX, 0), this.width),
+      // Height of her feet above the floor line; keep her head on screen and her feet at or above the floor.
+      y: Math.min(Math.max(this.height - feetY - FLOOR_MARGIN_PX, 0), Math.max(0, this.height - FLOOR_MARGIN_PX - bodyPx - 4)),
+    };
+  }
+
+  private onPointerUp(e: PointerEvent): void {
+    const drag = this.drag;
+    if (!drag) return;
+    this.drag = null;
+    try {
+      this.options.canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // Already released.
+    }
+    if (drag.active) this.options.host.bodyEvent({ type: "drop", x: this.heldAt.x, y: this.heldAt.y });
+    else this.options.host.bodyEvent({ type: "poke" });
   }
 
   get currentTier(): Tier {
@@ -206,19 +333,27 @@ export class Stage {
     this.lastFrameMs = now;
     const time = (now - this.startMs) / 1000;
 
-    // Walk: take her position from the engine's directive, turn her toward where she is heading, and advance the
-    // step cycle by the distance covered.
+    // Where is she? Normally the engine says (a directive, worked out against its clock). While the user holds her,
+    // the pointer decides. Hiding slides smoothly between "hidden" and "peeking".
     const pose = this.body.pose(now);
-    if (pose) {
-      const meters = pose.x / PX_PER_METER;
-      if (this.lastX !== null) this.walkDistanceM += Math.abs(pose.x - this.lastX) / PX_PER_METER;
-      this.lastX = pose.x;
+    const placed = this.drag?.active ? this.heldPlacement() : pose ? this.placementFrom(pose, dt) : null;
+    let walking = false;
+    let direction = 0;
+    let dangling = false;
+    if (placed) {
+      const meters = placed.x / PX_PER_METER;
+      if (this.lastX !== null) this.walkDistanceM += Math.abs(placed.x - this.lastX) / PX_PER_METER;
+      this.lastX = placed.x;
       character.root.position.x = meters;
+      character.root.position.y = (FLOOR_MARGIN_PX + placed.y) / PX_PER_METER;
+      walking = placed.walking;
+      direction = placed.direction;
+      dangling = placed.held;
     }
-    const walking = pose?.walking ?? false;
     const blend = this.walkBlend.step(walking ? 1 : 0, dt, 8);
-    const yaw = this.turn.step((pose?.direction ?? 0) * WALK_TURN, dt, 6);
+    const yaw = this.turn.step(direction * WALK_TURN, dt, 6);
     character.root.rotation.y = yaw;
+    this.watchPointerNearHiding(pose);
 
     // Where is her head on screen, and how far is the pointer?
     const headWorld = character.headPosition(new THREE.Vector3());
@@ -244,7 +379,8 @@ export class Stage {
       blink: this.blink.update(dt),
       breath: breathing(time),
       lookTarget: this.lookTarget,
-      walk: { blend, phase: walkPhase(this.walkDistanceM) },
+      // Held, she dangles: the legs sway slowly instead of walking.
+      walk: dangling ? { blend: 0.3, phase: time * 4 } : { blend, phase: walkPhase(this.walkDistanceM) },
     });
 
     this.renderer.render(this.scene, this.camera);

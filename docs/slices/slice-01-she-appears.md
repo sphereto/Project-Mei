@@ -52,7 +52,7 @@ If the overlay misbehaves, the fallbacks in ADR-0007 apply (smaller window that 
 
 ## Deferred to later slices
 
-Dragging her, pat and poke reactions (3b), sitting on window edges and the taskbar, multi-monitor, the Companion
+Dragging her and hiding at the screen edge (3b), sitting on window title bars (3c), pat and poke reactions (3d), sitting on the taskbar, multi-monitor, the Companion
 window, the engine driving what she does (3a), a real model (`assets-local/model.vrm` loads automatically).
 
 ## Known issues

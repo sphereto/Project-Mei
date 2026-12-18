@@ -116,12 +116,33 @@ fn stage_ready(window: WebviewWindow, state: State<'_, SharedState>) {
 fn engine_attach(
     min_x: f64,
     max_x: f64,
+    hide_inset: f64,
+    peek_inset: f64,
     engine: State<'_, engine::EngineHandle>,
 ) -> Result<BodyView, String> {
-    if !(min_x.is_finite() && max_x.is_finite() && max_x >= min_x) {
-        return Err(format!("bad floor {min_x}..{max_x}"));
+    let sane = [min_x, max_x, hide_inset, peek_inset]
+        .iter()
+        .all(|v| v.is_finite());
+    if !sane || max_x < min_x || hide_inset < 0.0 || peek_inset < 0.0 {
+        return Err(format!(
+            "bad floor {min_x}..{max_x} (insets {hide_inset}, {peek_inset})"
+        ));
     }
-    engine.attach(Floor { min_x, max_x })
+    engine.attach(Floor {
+        min_x,
+        max_x,
+        hide_inset,
+        peek_inset,
+    })
+}
+
+/// The renderer reports what the user did to her: pick her up, let go, poke her, come near.
+#[tauri::command]
+fn engine_body_event(
+    event: engine::BodyEvent,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<(), String> {
+    engine.body_event(event)
 }
 
 #[derive(Serialize)]
@@ -425,7 +446,8 @@ fn main() {
             read_dev_model,
             renderer_log,
             renderer_options,
-            engine_attach
+            engine_attach,
+            engine_body_event
         ])
         .setup(move |app| {
             let handle = app.handle();

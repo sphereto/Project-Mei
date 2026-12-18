@@ -18,6 +18,29 @@ pub struct ActivitiesProfile {
     #[serde(default = "default_temperature")]
     pub softmax_temperature: f64,
     pub activities: Vec<ActivityDef>,
+    /// Sim contexts for the states the user puts her in by handling her (not chosen by utility).
+    #[serde(default)]
+    pub states: ForcedStates,
+}
+
+/// Being picked up, falling, and hiding at the screen edge are not choices she makes, so they are not scored like
+/// activities. They still need sim contexts, so her needs keep moving sensibly (hiding can be restful, for example).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForcedStates {
+    #[serde(default)]
+    pub held: StateDef,
+    #[serde(default)]
+    pub falling: StateDef,
+    #[serde(default)]
+    pub hidden: StateDef,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateDef {
+    #[serde(default)]
+    pub contexts: Vec<String>,
 }
 
 fn default_temperature() -> f64 {
