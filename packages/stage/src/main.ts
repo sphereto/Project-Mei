@@ -32,7 +32,10 @@ async function main(): Promise<void> {
   const character = await loadCharacter(host);
   host.log(`character: ${character.label}`);
   stage.setCharacter(character);
+  // The first frame is drawn at once (the window stays hidden until it exists). She is invisible until the engine
+  // says where she is, so she appears in the right place rather than jumping into it.
   stage.start();
+  await stage.attachToEngine();
 }
 
 /** Loads the development VRM if there is one, otherwise shows the placeholder figure. */

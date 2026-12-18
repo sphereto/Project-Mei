@@ -14,6 +14,16 @@ export interface CharacterInput {
   breath: number;
   /** World-space point to look at, for models with their own eye tracking. */
   lookTarget: THREE.Vector3;
+  /** How she is moving along the floor. */
+  walk: WalkInput;
+}
+
+/** Locomotion state for the walk cycle. */
+export interface WalkInput {
+  /** 0 standing to 1 fully walking, eased so the legs blend in and out instead of snapping. */
+  blend: number;
+  /** Walk cycle angle in radians; advances with distance walked so the feet do not slide. */
+  phase: number;
 }
 
 /** A body segment in world space; the stage projects these to screen to build the hit-map. */

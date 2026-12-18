@@ -21,6 +21,11 @@ const BODY_PAIRS: Array<[VRMHumanBoneName, VRMHumanBoneName, number]> = [
 
 /** How far the upper arms drop from the T-pose, in radians (about 66 degrees). */
 const ARM_DROP = 1.15;
+/** Walk cycle sizes, in radians (bones) and fractions of leg length (bob). */
+const LEG_SWING = 0.5;
+const KNEE_BEND = 0.7;
+const ARM_SWING = 0.35;
+const HIP_BOB = 0.012;
 const MAX_PHYSICS_STEP_S = 1 / 30;
 const MAX_PHYSICS_ELAPSED_S = 0.1;
 
@@ -29,6 +34,8 @@ export class VrmCharacter implements Character {
   readonly label: string;
   private readonly lookAtTarget = new THREE.Object3D();
   private readonly scale: number;
+  /** Where the hips sit when standing, so the walk bob can be added to it. */
+  private readonly hipsRestY: number | null;
 
   private constructor(private readonly vrm: VRM, label: string) {
     this.label = label;
@@ -43,6 +50,7 @@ export class VrmCharacter implements Character {
     this.root.scale.setScalar(this.scale);
     // Stand on y = 0.
     vrm.scene.position.y -= box.min.y;
+    this.hipsRestY = vrm.humanoid.getNormalizedBoneNode("hips")?.position.y ?? null;
   }
 
   /** Parses a .vrm file (VRM 0.x or 1.0). Throws if the file is not a valid VRM. */
@@ -83,6 +91,8 @@ export class VrmCharacter implements Character {
     if (leftArm) leftArm.rotation.z = -ARM_DROP;
     if (rightArm) rightArm.rotation.z = ARM_DROP;
 
+    this.applyWalk(input.walk.blend, input.walk.phase);
+
     // Breathing: a slight chest lift.
     const chest = humanoid.getNormalizedBoneNode("chest") ?? humanoid.getNormalizedBoneNode("spine");
     if (chest) chest.rotation.x = -input.breath * 0.015;
@@ -96,6 +106,34 @@ export class VrmCharacter implements Character {
     const elapsed = Math.min(input.dt, MAX_PHYSICS_ELAPSED_S);
     const steps = Math.max(1, Math.ceil(elapsed / MAX_PHYSICS_STEP_S));
     for (let i = 0; i < steps; i++) this.vrm.update(elapsed / steps);
+  }
+
+  /**
+   * A simple procedural walk: thighs swing in opposition, knees bend as each leg passes through, arms swing against
+   * the legs, and the hips dip once per step. Normalized bones all share one rest pose, so the same numbers work for
+   * every model. Real animation clips replace this later (Slice 4).
+   *
+   * Rotation sign: on a bone that hangs down, a negative rotation about x swings it forward (toward the viewer).
+   */
+  private applyWalk(blend: number, phase: number): void {
+    const bone = (name: VRMHumanBoneName) => this.vrm.humanoid.getNormalizedBoneNode(name);
+    const sides = [
+      { thigh: bone("leftUpperLeg"), knee: bone("leftLowerLeg"), upperArm: bone("leftUpperArm"), offset: 0 },
+      { thigh: bone("rightUpperLeg"), knee: bone("rightLowerLeg"), upperArm: bone("rightUpperArm"), offset: Math.PI },
+    ];
+    for (const [i, side] of sides.entries()) {
+      const angle = phase + side.offset;
+      const swing = Math.sin(angle);
+      if (side.thigh) side.thigh.rotation.x = -swing * LEG_SWING * blend;
+      // The knee bends while the leg swings forward (the foot is lifted), and stays straight otherwise.
+      if (side.knee) side.knee.rotation.x = Math.max(0, Math.cos(angle)) * KNEE_BEND * blend;
+      // Arms swing against the leg on the same side. `upperArm` rotation.z (the arm drop) is set elsewhere.
+      if (side.upperArm) side.upperArm.rotation.x = (i === 0 ? 1 : -1) * Math.sin(phase) * ARM_SWING * blend;
+    }
+    const hips = bone("hips");
+    if (hips && this.hipsRestY !== null) {
+      hips.position.y = this.hipsRestY - Math.abs(Math.cos(phase)) * HIP_BOB * blend;
+    }
   }
 
   resetPhysics(): void {

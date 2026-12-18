@@ -40,6 +40,7 @@ describe("VrmCharacter", () => {
       blink: 1,
       breath: 0.5,
       lookTarget: new THREE.Vector3(1, 1, 3),
+      walk: { blend: 0, phase: 0 },
     });
     expect(Number.isFinite(character.headPosition(new THREE.Vector3()).x)).toBe(true);
   });
@@ -55,6 +56,7 @@ describe("VrmCharacter physics and pose", () => {
         blink: 0,
         breath: 0,
         lookTarget: new THREE.Vector3(0, 1, 3),
+      walk: { blend: 0, phase: 0 },
       });
     }
   };
@@ -100,6 +102,7 @@ describe("VrmCharacter physics and pose", () => {
       blink: 0,
       breath: 0,
       lookTarget: new THREE.Vector3(0, 1, 3),
+      walk: { blend: 0, phase: 0 },
     });
     expect(sidewaysOffset(character)).toBeLessThan(0.3);
   });
@@ -112,3 +115,27 @@ describe("VrmCharacter physics and pose", () => {
     expect((arm as { a: THREE.Vector3; b: THREE.Vector3 }).b.y).toBeLessThan((arm as { a: THREE.Vector3 }).a.y);
   });
 });
+
+describe("VrmCharacter walking", () => {
+  const input = (blend: number, phase: number) => ({
+    dt: 1 / 60,
+    time: 0,
+    gaze: { yaw: 0, pitch: 0 },
+    blink: 0,
+    breath: 0,
+    lookTarget: new THREE.Vector3(0, 1, 3),
+    walk: { blend, phase },
+  });
+
+  it("swings the legs in opposition while walking and keeps them still when standing", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    const leg = (name: "leftUpperLeg" | "rightUpperLeg") =>
+      (character as unknown as { vrm: { humanoid: { getNormalizedBoneNode(n: string): THREE.Object3D } } }).vrm.humanoid.getNormalizedBoneNode(name);
+    character.update(input(0, 1));
+    expect(leg("leftUpperLeg").rotation.x).toBeCloseTo(0, 9);
+    character.update(input(1, Math.PI / 2));
+    expect(leg("leftUpperLeg").rotation.x).toBeLessThan(-0.3);
+    expect(leg("rightUpperLeg").rotation.x).toBeGreaterThan(0.3);
+  });
+});
+

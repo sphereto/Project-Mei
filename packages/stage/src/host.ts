@@ -2,6 +2,7 @@
 // (development and tests). The rest of the code only talks to this interface.
 
 import type { Shape } from "./hitmap";
+import type { BodyView, Directive, EngineEvent, Floor } from "./locomotion";
 
 export interface CursorPoint {
   x: number;
@@ -29,6 +30,10 @@ export interface Host {
   log(message: string): void;
   /** Raw bytes of the development model, or null when there is none. */
   loadModel(): Promise<ArrayBuffer | null>;
+  /** Tells the engine how much floor there is and learns where she is. Null when there is no engine to ask. */
+  engineAttach(floor: Floor): Promise<BodyView | null>;
+  /** Called whenever the engine starts a new activity. */
+  onEngineEvent(callback: (event: EngineEvent) => void): void;
 }
 
 interface TauriWindow {
@@ -70,6 +75,17 @@ async function createTauriHost(): Promise<Host> {
         return null; // no model on disk: the placeholder figure is used
       }
     },
+    async engineAttach(floor) {
+      try {
+        return await invoke<BodyView>("engine_attach", { minX: floor.minX, maxX: floor.maxX });
+      } catch (error) {
+        void invoke("renderer_log", { message: `engine attach failed: ${String(error)}` });
+        return null;
+      }
+    },
+    onEngineEvent(callback) {
+      void listen<EngineEvent>("engine-event", (event) => callback(event.payload));
+    },
   };
 }
 
@@ -97,5 +113,16 @@ function createBrowserHost(): Host {
       const response = await fetch(url);
       return response.ok ? response.arrayBuffer() : null;
     },
+    // A browser tab has no engine. `?walk=1` plays a back-and-forth walk so the animation can be looked at;
+    // without it she just stands at the right-hand end of the floor.
+    async engineAttach(floor) {
+      const startMs = 0;
+      const directive: Directive =
+        params.get("walk") === "1"
+          ? { type: "goTo", fromX: floor.minX, toX: floor.maxX, speedPxPerS: 100, startMs }
+          : { type: "stand", x: floor.maxX };
+      return { nowMs: startMs, activity: "browser", floor, directive };
+    },
+    onEngineEvent() {},
   };
 }

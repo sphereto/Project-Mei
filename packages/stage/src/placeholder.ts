@@ -12,8 +12,13 @@ export class PlaceholderCharacter implements Character {
 
   private readonly head = new THREE.Group();
   private readonly torso: THREE.Mesh;
+  /** Legs and arms hang from pivots at the hip and shoulder so they can swing. Index 0 is the left (-x) side. */
+  private readonly legs: THREE.Group[] = [];
+  private readonly arms: THREE.Group[] = [];
   private readonly eyes: THREE.Mesh[] = [];
   private readonly pupils: THREE.Mesh[] = [];
+  /** Vertical offset of the walk bob in meters at the figure's own scale; the stage reads it through `root`. */
+  private walkBob = 0;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
   constructor() {
@@ -38,13 +43,22 @@ export class PlaceholderCharacter implements Character {
     this.root.add(skirt);
 
     for (const side of [-1, 1]) {
+      const legPivot = new THREE.Group();
+      legPivot.position.set(side * 0.09, 0.43, 0);
       const leg = this.mesh(new THREE.CapsuleGeometry(0.055, 0.34, 4, 10), skin);
-      leg.position.set(side * 0.09, 0.2, 0);
-      this.root.add(leg);
+      leg.position.y = -0.23;
+      legPivot.add(leg);
+      this.root.add(legPivot);
+      this.legs.push(legPivot);
+
+      const armPivot = new THREE.Group();
+      armPivot.position.set(side * 0.25, 1.2, 0);
+      armPivot.rotation.z = side * 0.12;
       const arm = this.mesh(new THREE.CapsuleGeometry(0.045, 0.4, 4, 10), skin);
-      arm.position.set(side * 0.25, 0.98, 0);
-      arm.rotation.z = side * 0.12;
-      this.root.add(arm);
+      arm.position.y = -0.22;
+      armPivot.add(arm);
+      this.root.add(armPivot);
+      this.arms.push(armPivot);
     }
 
     // Head group pivots at the neck so turning looks natural.
@@ -100,6 +114,16 @@ export class PlaceholderCharacter implements Character {
     }
     // Blink by flattening the eyes.
     for (const eye of this.eyes) eye.scale.y = Math.max(0.08, 1 - input.blink);
+    // Walking: legs and arms swing in opposition, and the body bobs twice per cycle (once per step).
+    const swing = input.walk.blend;
+    const sine = Math.sin(input.walk.phase);
+    this.legs[0]!.rotation.x = sine * 0.55 * swing;
+    this.legs[1]!.rotation.x = -sine * 0.55 * swing;
+    this.arms[0]!.rotation.x = -sine * 0.4 * swing;
+    this.arms[1]!.rotation.x = sine * 0.4 * swing;
+    this.walkBob = Math.abs(Math.cos(input.walk.phase)) * 0.025 * swing;
+    this.torso.position.y = 0.98 + this.walkBob;
+    this.head.position.y = 1.36 + this.walkBob;
     // Breathing swells the torso a little.
     this.torso.scale.set(1 + input.breath * 0.012, 1 + input.breath * 0.01, 1 + input.breath * 0.02);
   }
@@ -115,10 +139,16 @@ export class PlaceholderCharacter implements Character {
       { a: head, b: this.head.localToWorld(new THREE.Vector3(0, 0.14, 0)), radius: 0.16 * scale },
       { a: world(0, 1.25), b: world(0, 0.8), radius: 0.2 * scale },
       { a: world(0, 0.8), b: world(0, 0.55), radius: 0.32 * scale },
-      { a: world(-0.09, 0.4), b: world(-0.09, 0.03), radius: 0.08 * scale },
-      { a: world(0.09, 0.4), b: world(0.09, 0.03), radius: 0.08 * scale },
-      { a: world(-0.26, 1.15), b: world(-0.28, 0.8), radius: 0.07 * scale },
-      { a: world(0.26, 1.15), b: world(0.28, 0.8), radius: 0.07 * scale },
+      ...this.legs.map((pivot) => ({
+        a: pivot.localToWorld(new THREE.Vector3(0, -0.03, 0)),
+        b: pivot.localToWorld(new THREE.Vector3(0, -0.4, 0)),
+        radius: 0.08 * scale,
+      })),
+      ...this.arms.map((pivot) => ({
+        a: pivot.localToWorld(new THREE.Vector3(0, -0.05, 0)),
+        b: pivot.localToWorld(new THREE.Vector3(0, -0.4, 0)),
+        radius: 0.07 * scale,
+      })),
     ];
   }
 

@@ -140,6 +140,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sim",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2554,6 +2563,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "sim"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2623,10 +2640,12 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "stage-app"
 version = "0.0.0"
 dependencies = [
+ "brain",
  "overlay-core",
  "platform-win",
  "serde",
  "serde_json",
+ "sim",
  "tauri",
  "tauri-build",
 ]

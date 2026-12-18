@@ -8,12 +8,18 @@
 //!    through" and "mouse lands on her" using the hit-map the renderer publishes.
 //! 3. Stream the cursor position to the renderer (so she can look at it even while clicks fall through).
 //! 4. Hide the window while a full-screen app is in front.
+//! 5. Run the engine thread (`engine.rs`). It outlives the window: "Hide Stage" in the tray destroys the window,
+//!    and she carries on living without a body until the Stage is shown again.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
+
+use brain::{BodyView, Floor};
 use overlay_core::{ClickThrough, HitMap, Shape, sample_interval_ms, should_hide};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,8 +27,8 @@ use tauri::ipc::Response;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
-    AppHandle, Emitter, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 const STAGE: &str = "stage";
@@ -43,6 +49,22 @@ struct Shared {
 }
 
 type SharedState = Arc<Mutex<Shared>>;
+
+/// Tracks the Stage window's life. Each window gets a flag that its cursor thread watches; clearing the flag
+/// tells that thread to finish.
+#[derive(Default)]
+struct StageControl {
+    alive: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl StageControl {
+    fn is_open(&self) -> bool {
+        self.alive
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+}
 
 /// Locks the shared state. If another thread panicked while holding the lock we still want to carry on,
 /// because the data (a list of shapes and two flags) cannot be left half-updated in a harmful way.
@@ -86,6 +108,20 @@ fn stage_ready(window: WebviewWindow, state: State<'_, SharedState>) {
     if !shared.hidden {
         let _ = window.show();
     }
+}
+
+/// The renderer reports how much floor it has (Stage pixels) and learns where she is and what she is doing.
+/// Called when the Stage starts and again after a resize.
+#[tauri::command]
+fn engine_attach(
+    min_x: f64,
+    max_x: f64,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<BodyView, String> {
+    if !(min_x.is_finite() && max_x.is_finite() && max_x >= min_x) {
+        return Err(format!("bad floor {min_x}..{max_x}"));
+    }
+    engine.attach(Floor { min_x, max_x })
 }
 
 #[derive(Serialize)]
@@ -164,23 +200,82 @@ fn create_stage(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Er
     Ok(window)
 }
 
+/// Creates the Stage window and its cursor thread. Safe to call again after `close_stage`.
+fn open_stage(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let control = app.state::<StageControl>();
+    if control.is_open() {
+        return Ok(());
+    }
+    let shared = app.state::<SharedState>().inner().clone();
+    // A new window starts from scratch: no hit-map yet, no first frame yet.
+    *lock(&shared) = Shared::default();
+    let window = create_stage(app)?;
+    let alive = Arc::new(AtomicBool::new(true));
+    *control.alive.lock().unwrap_or_else(|p| p.into_inner()) = Some(alive.clone());
+    thread::spawn(move || run_cursor_loop(window, shared, alive));
+    if logging() {
+        eprintln!("[stage] window opened");
+    }
+    Ok(())
+}
+
+/// Destroys the Stage window. The engine keeps running.
+fn close_stage(app: &AppHandle) {
+    let control = app.state::<StageControl>();
+    if let Some(alive) = control
+        .alive
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        alive.store(false, Ordering::SeqCst);
+    }
+    if let Some(window) = app.get_webview_window(STAGE) {
+        let _ = window.destroy();
+    }
+    if logging() {
+        eprintln!("[stage] window closed; the engine keeps running");
+    }
+}
+
 fn add_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    // The Stage has no taskbar button and no frame, so the tray menu is the way to quit.
+    // The Stage has no taskbar button and no frame, so the tray menu is the way to hide it or quit.
+    let toggle = MenuItem::with_id(app, "toggle", "Hide Stage", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&quit])?;
+    let menu = Menu::with_items(app, &[&toggle, &quit])?;
+    let toggle_item = toggle.clone();
     let mut builder = TrayIconBuilder::new()
         .tooltip("Desktop Companion")
         .menu(&menu)
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "quit" {
-                app.exit(0);
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            "quit" => app.exit(0),
+            "toggle" => {
+                if toggle_stage(app) {
+                    let _ = toggle_item.set_text("Hide Stage");
+                } else {
+                    let _ = toggle_item.set_text("Show Stage");
+                }
             }
+            _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// Shows the Stage if it is closed, closes it if it is open. Returns true when the Stage is open afterwards.
+fn toggle_stage(app: &AppHandle) -> bool {
+    if app.state::<StageControl>().is_open() {
+        close_stage(app);
+        false
+    } else if let Err(e) = open_stage(app) {
+        eprintln!("could not open the Stage: {e}");
+        false
+    } else {
+        true
+    }
 }
 
 // ---- the cursor thread -------------------------------------------------------------------------------
@@ -211,7 +306,7 @@ fn global_cursor(window: &WebviewWindow) -> Option<(f64, f64)> {
     window.cursor_position().ok().map(|p| (p.x, p.y))
 }
 
-fn run_cursor_loop(window: WebviewWindow, shared: SharedState) {
+fn run_cursor_loop(window: WebviewWindow, shared: SharedState, alive: Arc<AtomicBool>) {
     let started = Instant::now();
     let mut click = ClickThrough::new();
     let mut geometry = read_geometry(&window);
@@ -221,7 +316,7 @@ fn run_cursor_loop(window: WebviewWindow, shared: SharedState) {
     let mut hidden = false;
     let mut click_through_initialized = false;
 
-    loop {
+    while alive.load(Ordering::SeqCst) {
         let now = Instant::now();
 
         // Once a second: geometry (monitor changes), full-screen check, re-assert always-on-top.
@@ -321,19 +416,26 @@ fn apply_visibility(window: &WebviewWindow, shared: &SharedState, hide: bool) {
 fn main() {
     let shared: SharedState = Arc::new(Mutex::new(Shared::default()));
 
-    tauri::Builder::default()
-        .manage(shared.clone())
-        .invoke_handler(tauri::generate_handler![set_hit_shapes, stage_ready, read_dev_model, renderer_log, renderer_options])
+    let app = tauri::Builder::default()
+        .manage(shared)
+        .manage(StageControl::default())
+        .invoke_handler(tauri::generate_handler![
+            set_hit_shapes,
+            stage_ready,
+            read_dev_model,
+            renderer_log,
+            renderer_options,
+            engine_attach
+        ])
         .setup(move |app| {
             let handle = app.handle();
-            let window = create_stage(handle)?;
+            // The engine starts first and lives for the whole run, with or without a window.
+            let engine = engine::spawn(handle.clone())?;
+            app.manage(engine);
+            open_stage(handle)?;
             if let Err(e) = add_tray(handle) {
                 eprintln!("warning: no tray icon, use Task Manager or COMPANION_AUTOQUIT_SECS to exit: {e}");
             }
-
-            let cursor_window = window.clone();
-            let cursor_shared = shared.clone();
-            thread::spawn(move || run_cursor_loop(cursor_window, cursor_shared));
 
             // For smoke tests and first-run checks: exit by itself after N seconds.
             if let Some(secs) = std::env::var("COMPANION_AUTOQUIT_SECS").ok().and_then(|s| s.parse().ok()) {
@@ -343,8 +445,29 @@ fn main() {
                     quit_handle.exit(0);
                 });
             }
+            // For smoke tests: hide and show the Stage every N seconds, as the tray item would.
+            if let Some(secs) = std::env::var("COMPANION_TOGGLE_STAGE_SECS").ok().and_then(|s| s.parse().ok()) {
+                let toggle_handle = handle.clone();
+                thread::spawn(move || {
+                    loop {
+                        thread::sleep(Duration::from_secs(secs));
+                        toggle_stage(&toggle_handle);
+                    }
+                });
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the Stage");
+        .build(tauri::generate_context!())
+        .expect("error while building the Stage");
+
+    app.run(|_app, event| {
+        // Closing the last window would normally end the program. She should keep living, so that is refused;
+        // only an explicit quit (code is Some) goes through.
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
 }

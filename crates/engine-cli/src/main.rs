@@ -4,6 +4,9 @@
 //! engine-cli simulate --profile characters/default-maid/profile/simulation.json \
 //!                     --schedule crates/engine-cli/fixtures/demo-schedule.json \
 //!                     --days 7 --sample-minutes 180
+//!
+//! engine-cli life --profile characters/default-maid/profile/simulation.json \
+//!                 --activities characters/default-maid/profile/activities.json --hours 2 --seed 1
 //! ```
 
 mod schedule;
@@ -15,7 +18,8 @@ use std::fs;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: engine-cli simulate --profile <simulation.json> --schedule <schedule.json> [options]
+usage: engine-cli life --profile <simulation.json> --activities <activities.json> [--hours <n>] [--seed <n>] [--floor <px>]
+       engine-cli simulate --profile <simulation.json> --schedule <schedule.json> [options]
 
 options:
   --days <n>             days of simulated life (default 7)
@@ -44,7 +48,8 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("simulate") => simulate(parse_options(&args[1..])?),
-        _ => Err("expected the command 'simulate'".to_string()),
+        Some("life") => life(&args[1..]),
+        _ => Err("expected the command 'simulate' or 'life'".to_string()),
     }
 }
 
@@ -243,4 +248,82 @@ impl Ranges {
             println!("  {name:<18} {min:>6.2} {max:>6.2} {latest:>6.2}");
         }
     }
+}
+
+/// Runs the brain headless and prints what she chose to do, one line per activity. This is the same code the
+/// app's engine thread runs, so it is the quickest way to see whether her behavior feels right.
+fn life(args: &[String]) -> Result<(), String> {
+    let (mut profile_path, mut activities_path) = (None, None);
+    let (mut hours, mut seed, mut floor) = (2_u64, 1_u64, 1600.0_f64);
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let mut value = || {
+            iter.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match flag.as_str() {
+            "--profile" => profile_path = Some(value()?),
+            "--activities" => activities_path = Some(value()?),
+            "--hours" => hours = parse_positive(&value()?, "--hours")?,
+            "--seed" => {
+                seed = value()?
+                    .parse()
+                    .map_err(|_| "--seed must be a whole number".to_string())?
+            }
+            "--floor" => {
+                floor = value()?
+                    .parse()
+                    .map_err(|_| "--floor must be a number".to_string())?
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    let read = |path: Option<String>, flag: &str| {
+        let path = path.ok_or(format!("{flag} is required"))?;
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))
+    };
+    let sim_profile =
+        SimProfile::from_json(&read(profile_path, "--profile")?).map_err(|e| e.to_string())?;
+    let activities =
+        brain::ActivitiesProfile::from_json(&read(activities_path, "--activities")?, &sim_profile)
+            .map_err(|e| e.to_string())?;
+
+    let (mut mind, first) = brain::Brain::new(
+        sim_profile,
+        activities,
+        seed,
+        brain::Floor {
+            min_x: 0.0,
+            max_x: floor,
+        },
+    );
+    let mut events = first;
+    events.extend(mind.advance_to(hours * 3_600_000));
+
+    let mut walking_ms = 0_u64;
+    for (i, event) in events.iter().enumerate() {
+        let end = events
+            .get(i + 1)
+            .map_or(hours * 3_600_000, |next| next.at_ms);
+        let what = match &event.directive {
+            brain::Directive::Stand { x } => format!("stands at x={x:.0}"),
+            brain::Directive::GoTo { from_x, to_x, .. } => {
+                walking_ms += end - event.at_ms;
+                format!("walks {from_x:.0} -> {to_x:.0}")
+            }
+        };
+        println!(
+            "{:>8.1}s  {:<8} {what}  ({:.1}s)",
+            event.at_ms as f64 / 1000.0,
+            event.activity,
+            (end - event.at_ms) as f64 / 1000.0
+        );
+    }
+    println!(
+        "\n{} activities in {hours} h; walking {:.0}% of the time",
+        events.len(),
+        walking_ms as f64 / (hours * 3_600_000) as f64 * 100.0
+    );
+    Ok(())
 }

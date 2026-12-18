@@ -27,6 +27,8 @@ Slice 0 Ground
 Slice 1 first (largest platform risk, cheap to fail early). If an overlay spike is blocked, switch to Slice 2.
 Status: Slice 1 is built and verified as far as Linux allows (it still needs its first run on Windows; see the
 checklist in `slice-01-she-appears.md`). Slice 2 increment 2a (simulation core) is built too.
+Slice 3a increment 1 (the brain drives her walking; closing the Stage does not stop her) is built; see
+`slice-03a-driven-by-the-brain.md`.
 The permission broker's first version arrives in Slice 6, before any sensing beyond her own windows and cursor.
 
 | Slice | Name | Size | Demo |

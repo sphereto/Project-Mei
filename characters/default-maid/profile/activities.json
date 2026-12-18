@@ -1,0 +1,39 @@
+{
+  "draft": true,
+  "softmaxTemperature": 0.35,
+  "activities": [
+    {
+      "id": "idle",
+      "kind": "idle",
+      "contexts": [
+        "awake",
+        "active",
+        "idleUserPresent"
+      ],
+      "baseUtility": 0.6,
+      "needWeights": {},
+      "repeatPenalty": 0.3,
+      "durationSeconds": [
+        15,
+        60
+      ]
+    },
+    {
+      "id": "wander",
+      "kind": "wander",
+      "contexts": [
+        "awake",
+        "active",
+        "exploring"
+      ],
+      "baseUtility": -0.35,
+      "needWeights": {
+        "boredom": 0.8,
+        "curiosity_drive": 0.5
+      },
+      "repeatPenalty": 1.0,
+      "speedPxPerSecond": 100,
+      "minDistancePx": 200
+    }
+  ]
+}

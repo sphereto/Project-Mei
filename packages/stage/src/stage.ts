@@ -3,6 +3,7 @@ import type { Character } from "./character";
 import { capsulesFromSegments, shapesChanged, type Shape } from "./hitmap";
 import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
+import { BodyClock, floorFor, walkPhase, type Floor } from "./locomotion";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
 /**
@@ -10,8 +11,12 @@ import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
  * the scaling), because spring-bone physics for hair and cloth assumes real-world units.
  */
 export const PX_PER_METER = 200;
-/** Where she stands: this many pixels from the right edge of the screen. */
+/** The floor she may walk on stops this many pixels from the right edge of the screen. */
 const RIGHT_MARGIN_PX = 170;
+/** ...and this many pixels from the left edge. */
+const LEFT_MARGIN_PX = 170;
+/** How far she turns toward her walking direction (3/4 view), in radians. */
+const WALK_TURN = 1.0;
 /** Gap between her feet and the bottom of the screen, roughly a taskbar. */
 const FLOOR_MARGIN_PX = 48;
 /** Distance from her at which the pointer counts as "near" for render tiers. */
@@ -35,6 +40,11 @@ export class Stage {
   private readonly yaw = new Smoothed();
   private readonly pitch = new Smoothed();
   private readonly lookTarget = new THREE.Vector3();
+  private readonly body = new BodyClock();
+  private readonly turn = new Smoothed();
+  private readonly walkBlend = new Smoothed();
+  private walkDistanceM = 0;
+  private lastX: number | null = null;
 
   private character: Character | null = null;
   private width = 1;
@@ -52,6 +62,15 @@ export class Stage {
   private fpsWindowStart = performance.now();
   private measuredFps = 0;
   private timer: number | undefined;
+  /** She stays invisible (and unclickable) until the engine has said where she is. */
+  private placed = false;
+  /**
+   * The native side sizes the window just after creating it, so for a moment the page can be tiny. Attaching then
+   * would tell the engine she has no floor and make her jump to the left edge. This resolves once the window is wide
+   * enough to have a floor (or after a short wait, so small browser tabs still work).
+   */
+  private readonly windowSized: Promise<void>;
+  private markWindowSized: () => void = () => {};
 
   constructor(private readonly options: StageOptions) {
     const preset = PRESETS[options.quality];
@@ -68,7 +87,12 @@ export class Stage {
     key.position.set(-1.5, 3, 4);
     this.scene.add(key, new THREE.AmbientLight(0xffffff, 1.1));
 
+    this.windowSized = new Promise((resolve) => {
+      this.markWindowSized = resolve;
+      window.setTimeout(resolve, 3000);
+    });
     options.host.onCursor((p) => (this.cursor = p));
+    options.host.onEngineEvent((event) => this.body.apply(event));
     options.host.onVisibility((visible) => {
       this.visible = visible;
       if (visible) this.schedule(0);
@@ -87,13 +111,37 @@ export class Stage {
     this.placeCharacter();
   }
 
-  /** Stands her near the lower right, feet just above the taskbar line. y grows upward in the scene. */
+  /** The floor this window offers her, in CSS pixels. */
+  get floor(): Floor {
+    return floorFor(this.width, LEFT_MARGIN_PX, RIGHT_MARGIN_PX);
+  }
+
+  /** Asks the engine where she is. Until it answers (or when there is no engine) she stands at the right end. */
+  async attachToEngine(): Promise<void> {
+    await this.windowSized;
+    const view = await this.options.host.engineAttach(this.floor);
+    if (view) {
+      this.body.attach(view, performance.now());
+      this.options.host.log(`attached: ${view.activity} at engine time ${view.nowMs} ms`);
+    }
+    this.placed = true;
+    this.placeCharacter();
+  }
+
+  /**
+   * Puts her on the floor, feet just above the taskbar line (y grows upward in the scene). Used for the first
+   * placement and after a resize, where hair and cloth must restart from the new place. Walking moves her
+   * every frame without this, so hair trails behind her naturally.
+   */
   private placeCharacter(): void {
     const character = this.character;
     if (!character) return;
-    character.root.position.set((this.width - RIGHT_MARGIN_PX) / PX_PER_METER, FLOOR_MARGIN_PX / PX_PER_METER, 0);
+    const pose = this.body.pose(performance.now());
+    const x = pose?.x ?? this.floor.maxX;
+    character.root.position.set(x / PX_PER_METER, FLOOR_MARGIN_PX / PX_PER_METER, 0);
+    this.lastX = x;
     character.root.updateMatrixWorld(true);
-    // Hair and cloth remember where they were; after a move they must start from the new place.
+    // Hair and cloth remember where they were; after a jump they must start from the new place.
     character.resetPhysics();
   }
 
@@ -116,7 +164,10 @@ export class Stage {
     this.camera.top = this.height / PX_PER_METER;
     this.camera.bottom = 0;
     this.camera.updateProjectionMatrix();
+    if (this.width > LEFT_MARGIN_PX + RIGHT_MARGIN_PX + 100) this.markWindowSized();
     this.placeCharacter();
+    // A different width means a different floor; the engine moves her inside it if needed.
+    if (this.body.attached) void this.attachToEngine();
     const debug = this.options.debugCanvas;
     if (debug) {
       debug.width = this.width;
@@ -150,9 +201,24 @@ export class Stage {
       return;
     }
 
+    character.root.visible = this.placed;
     const dt = Math.min((now - this.lastFrameMs) / 1000, 0.5);
     this.lastFrameMs = now;
     const time = (now - this.startMs) / 1000;
+
+    // Walk: take her position from the engine's directive, turn her toward where she is heading, and advance the
+    // step cycle by the distance covered.
+    const pose = this.body.pose(now);
+    if (pose) {
+      const meters = pose.x / PX_PER_METER;
+      if (this.lastX !== null) this.walkDistanceM += Math.abs(pose.x - this.lastX) / PX_PER_METER;
+      this.lastX = pose.x;
+      character.root.position.x = meters;
+    }
+    const walking = pose?.walking ?? false;
+    const blend = this.walkBlend.step(walking ? 1 : 0, dt, 8);
+    const yaw = this.turn.step((pose?.direction ?? 0) * WALK_TURN, dt, 6);
+    character.root.rotation.y = yaw;
 
     // Where is her head on screen, and how far is the pointer?
     const headWorld = character.headPosition(new THREE.Vector3());
@@ -164,6 +230,8 @@ export class Stage {
     if (fps === 0) return; // suspended: stop drawing; the visibility event restarts the loop
 
     const target = gazeToward(head, this.cursor);
+    // The body has turned; the head only needs to cover what is left of the way to the pointer.
+    target.yaw = THREE.MathUtils.clamp(target.yaw - yaw, -1.2, 1.2);
     this.lookTarget.set(
       (this.cursor?.x ?? head.x) / PX_PER_METER,
       (this.height - (this.cursor?.y ?? head.y)) / PX_PER_METER,
@@ -176,6 +244,7 @@ export class Stage {
       blink: this.blink.update(dt),
       breath: breathing(time),
       lookTarget: this.lookTarget,
+      walk: { blend, phase: walkPhase(this.walkDistanceM) },
     });
 
     this.renderer.render(this.scene, this.camera);
@@ -184,7 +253,7 @@ export class Stage {
       this.options.host.ready();
     }
 
-    this.publishHitShapes(now, character);
+    if (this.placed) this.publishHitShapes(now, character);
     this.drawDebug(character);
     this.trackFps(now);
     this.schedule(Math.max(0, 1000 / fps - (performance.now() - now)));
