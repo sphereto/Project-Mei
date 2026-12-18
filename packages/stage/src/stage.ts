@@ -5,8 +5,13 @@ import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
-/** Screen pixels per meter. A 1.6 m character is 320 px tall. */
+/**
+ * Screen pixels per meter. A 1.6 m character is 320 px tall. The scene itself is measured in meters (the camera does
+ * the scaling), because spring-bone physics for hair and cloth assumes real-world units.
+ */
 export const PX_PER_METER = 200;
+/** Where she stands: this many pixels from the right edge of the screen. */
+const RIGHT_MARGIN_PX = 170;
 /** Gap between her feet and the bottom of the screen, roughly a taskbar. */
 const FLOOR_MARGIN_PX = 48;
 /** Distance from her at which the pointer counts as "near" for render tiers. */
@@ -24,7 +29,7 @@ export interface StageOptions {
 export class Stage {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.OrthographicCamera(0, 1, 1, 0, -2000, 2000);
+  private readonly camera = new THREE.OrthographicCamera(0, 1, 1, 0, -20, 20);
   private readonly governor = new TierGovernor(performance.now());
   private readonly blink = new BlinkScheduler();
   private readonly yaw = new Smoothed();
@@ -60,7 +65,7 @@ export class Stage {
     this.renderer.setClearColor(0x000000, 0);
 
     const key = new THREE.DirectionalLight(0xffffff, 2.2);
-    key.position.set(-300, 600, 800);
+    key.position.set(-1.5, 3, 4);
     this.scene.add(key, new THREE.AmbientLight(0xffffff, 1.1));
 
     options.host.onCursor((p) => (this.cursor = p));
@@ -78,10 +83,18 @@ export class Stage {
       this.character.dispose();
     }
     this.character = character;
-    character.root.scale.multiplyScalar(PX_PER_METER);
-    // Stand near the lower right, feet just above the taskbar line. y grows upward in the scene.
-    character.root.position.set(this.width - 170, FLOOR_MARGIN_PX, 0);
     this.scene.add(character.root);
+    this.placeCharacter();
+  }
+
+  /** Stands her near the lower right, feet just above the taskbar line. y grows upward in the scene. */
+  private placeCharacter(): void {
+    const character = this.character;
+    if (!character) return;
+    character.root.position.set((this.width - RIGHT_MARGIN_PX) / PX_PER_METER, FLOOR_MARGIN_PX / PX_PER_METER, 0);
+    character.root.updateMatrixWorld(true);
+    // Hair and cloth remember where they were; after a move they must start from the new place.
+    character.resetPhysics();
   }
 
   get currentTier(): Tier {
@@ -99,11 +112,11 @@ export class Stage {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.width, this.height, false);
     this.camera.left = 0;
-    this.camera.right = this.width;
-    this.camera.top = this.height;
+    this.camera.right = this.width / PX_PER_METER;
+    this.camera.top = this.height / PX_PER_METER;
     this.camera.bottom = 0;
     this.camera.updateProjectionMatrix();
-    if (this.character) this.character.root.position.x = this.width - 170;
+    this.placeCharacter();
     const debug = this.options.debugCanvas;
     if (debug) {
       debug.width = this.width;
@@ -151,7 +164,11 @@ export class Stage {
     if (fps === 0) return; // suspended: stop drawing; the visibility event restarts the loop
 
     const target = gazeToward(head, this.cursor);
-    this.lookTarget.set(this.cursor?.x ?? head.x, this.height - (this.cursor?.y ?? head.y), headWorld.z + 500);
+    this.lookTarget.set(
+      (this.cursor?.x ?? head.x) / PX_PER_METER,
+      (this.height - (this.cursor?.y ?? head.y)) / PX_PER_METER,
+      headWorld.z + 2.5, // 2.5 m in front of her, so her eyes converge gently
+    );
     character.update({
       dt,
       time,
@@ -179,7 +196,7 @@ export class Stage {
     const segments = character.segments().map((s) => ({
       a: this.toScreen(s.a),
       b: this.toScreen(s.b),
-      r: s.radius,
+      r: s.radius * PX_PER_METER,
     }));
     this.shapes = capsulesFromSegments(segments);
     if (shapesChanged(this.lastShapes, this.shapes)) {

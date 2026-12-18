@@ -1,7 +1,7 @@
 """Writes test-model.vrm: a tiny, original, valid VRM 1.0 file used to test the loader without any real model.
 
-It has a humanoid skeleton (nodes only), eye bones for look-at, one box mesh and a `blink` expression driven by a
-morph target. It is not meant to look good. Run: python3 make_test_vrm.py
+It has a humanoid skeleton (nodes only), eye bones for look-at, a three-bone spring chain (stand-in for hair), one
+box mesh and a `blink` expression driven by a morph target. It is not meant to look good. Run: python3 make_test_vrm.py
 """
 import json, struct
 
@@ -26,6 +26,12 @@ bones = [
     ("rightUpperLeg", "hips", (-0.09, -0.05, 0)),
     ("rightLowerLeg", "rightUpperLeg", (0, -0.38, 0)),
     ("rightFoot", "rightLowerLeg", (0, -0.38, 0)),
+]
+# A three-link chain hanging from the head, simulated as spring bones (a stand-in for hair).
+bones += [
+    ("hair1", "head", (0, 0.1, -0.08)),
+    ("hair2", "hair1", (0, -0.3, 0)),
+    ("hair3", "hair2", (0, -0.3, 0)),
 ]
 index = {name: i for i, (name, _, _) in enumerate(bones)}
 nodes = [{"name": n, "translation": list(t)} for n, _, t in bones]
@@ -85,7 +91,7 @@ mesh = {"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 3
 body_node = len(nodes)
 nodes.append({"name": "body", "mesh": 0, "translation": [0, 0.9, 0]})
 
-human_bones = {name: {"node": index[name]} for name in index}
+human_bones = {name: {"node": index[name]} for name in index if not name.startswith("hair")}
 gltf = {
     "asset": {"version": "2.0", "generator": "make_test_vrm.py"},
     "scene": 0,
@@ -96,8 +102,13 @@ gltf = {
     "accessors": accessors,
     "bufferViews": views,
     "buffers": [{"byteLength": len(blob)}],
-    "extensionsUsed": ["VRMC_vrm"],
-    "extensions": {"VRMC_vrm": {
+    "extensionsUsed": ["VRMC_vrm", "VRMC_springBone"],
+    "extensions": {"VRMC_springBone": {
+        "specVersion": "1.0",
+        "springs": [{"name": "hair", "joints": [
+            {"node": index[n], "hitRadius": 0.02, "stiffness": 0.3, "gravityPower": 0.3,
+             "gravityDir": [0, -1, 0], "dragForce": 0.4} for n in ("hair1", "hair2", "hair3")]}],
+    }, "VRMC_vrm": {
         "specVersion": "1.0",
         "meta": {"name": "Synthetic test model", "version": "1", "authors": ["test"],
                  "licenseUrl": "https://vrm.dev/licenses/1.0/", "avatarPermission": "onlyAuthor",

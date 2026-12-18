@@ -104,6 +104,8 @@ export class PlaceholderCharacter implements Character {
     this.torso.scale.set(1 + input.breath * 0.012, 1 + input.breath * 0.01, 1 + input.breath * 0.02);
   }
 
+  resetPhysics(): void {}
+
   segments(): BodySegment[] {
     this.root.updateMatrixWorld(true);
     const scale = this.root.scale.x;

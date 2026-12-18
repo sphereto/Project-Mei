@@ -20,7 +20,7 @@ export interface CharacterInput {
 export interface BodySegment {
   a: THREE.Vector3;
   b: THREE.Vector3;
-  /** Radius in world units. The stage's world units are screen pixels. */
+  /** Radius in world units. The stage's world units are meters, so physics runs at real-world scale. */
   radius: number;
 }
 
@@ -32,6 +32,8 @@ export interface Character {
   /** World position of the head, used as the gaze origin. */
   headPosition(target: THREE.Vector3): THREE.Vector3;
   update(input: CharacterInput): void;
+  /** Forget physics history. Call after moving the character, or hair and cloth would be flung to catch up. */
+  resetPhysics(): void;
   segments(): BodySegment[];
   dispose(): void;
 }

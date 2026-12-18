@@ -44,3 +44,71 @@ describe("VrmCharacter", () => {
     expect(Number.isFinite(character.headPosition(new THREE.Vector3()).x)).toBe(true);
   });
 });
+
+describe("VrmCharacter physics and pose", () => {
+  const frame = (character: VrmCharacter, seconds: number) => {
+    for (let t = 0; t < seconds; t += 1 / 60) {
+      character.update({
+        dt: 1 / 60,
+        time: t,
+        gaze: { yaw: 0, pitch: 0 },
+        blink: 0,
+        breath: 0,
+        lookTarget: new THREE.Vector3(0, 1, 3),
+      });
+    }
+  };
+
+  const hairTip = (character: VrmCharacter) =>
+    (character.root.getObjectByName("hair3") as THREE.Object3D).getWorldPosition(new THREE.Vector3());
+
+  /** Loads, runs a moment at the origin, then moves her to where the stage puts her (far from the origin). */
+  async function movedCharacter(resetAfterMove: boolean, secondsAfterMove: number) {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    frame(character, 0.5);
+    character.root.position.set(8.5, 0.24, 0);
+    character.root.updateMatrixWorld(true);
+    if (resetAfterMove) character.resetPhysics();
+    frame(character, secondsAfterMove);
+    return character;
+  }
+
+  /** How far sideways the hair tip is from her head. Hanging hair is near 0; hair flung toward the old place is far. */
+  const sidewaysOffset = (character: VrmCharacter) =>
+    Math.abs(hairTip(character).x - character.headPosition(new THREE.Vector3()).x);
+
+  it("hair hangs normally right after she is moved, once physics is reset", async () => {
+    const character = await movedCharacter(true, 1 / 60);
+    expect(sidewaysOffset(character)).toBeLessThan(0.3);
+  });
+
+  it("without the reset the hair is flung toward its old position (the bug this guards against)", async () => {
+    const character = await movedCharacter(false, 1 / 60);
+    expect(sidewaysOffset(character)).toBeGreaterThan(0.5);
+  });
+
+  it("settles instead of oscillating forever, and survives a very long frame", async () => {
+    const character = await movedCharacter(true, 1 / 60);
+    frame(character, 4);
+    const before = hairTip(character).clone();
+    frame(character, 1);
+    expect(hairTip(character).distanceTo(before)).toBeLessThan(0.02);
+    character.update({
+      dt: 5,
+      time: 99,
+      gaze: { yaw: 0, pitch: 0 },
+      blink: 0,
+      breath: 0,
+      lookTarget: new THREE.Vector3(0, 1, 3),
+    });
+    expect(sidewaysOffset(character)).toBeLessThan(0.3);
+  });
+
+  it("lowers the arms from the T-pose", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    frame(character, 0.2);
+    const arm = character.segments().find((s) => Math.abs(s.a.x - s.b.x) < Math.abs(s.a.y - s.b.y) && s.a.y > 0.8 && Math.abs(s.a.x) > 0.1);
+    expect(arm, "an arm segment pointing mostly downward").toBeDefined();
+    expect((arm as { a: THREE.Vector3; b: THREE.Vector3 }).b.y).toBeLessThan((arm as { a: THREE.Vector3 }).a.y);
+  });
+});

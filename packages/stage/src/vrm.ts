@@ -19,6 +19,11 @@ const BODY_PAIRS: Array<[VRMHumanBoneName, VRMHumanBoneName, number]> = [
   ["rightLowerLeg", "rightFoot", 0.07],
 ];
 
+/** How far the upper arms drop from the T-pose, in radians (about 66 degrees). */
+const ARM_DROP = 1.15;
+const MAX_PHYSICS_STEP_S = 1 / 30;
+const MAX_PHYSICS_ELAPSED_S = 0.1;
+
 export class VrmCharacter implements Character {
   readonly root = new THREE.Group();
   readonly label: string;
@@ -72,6 +77,12 @@ export class VrmCharacter implements Character {
     if (head) head.rotation.set(input.gaze.pitch * 0.35, input.gaze.yaw * 0.35, 0);
     if (neck) neck.rotation.set(input.gaze.pitch * 0.15, input.gaze.yaw * 0.15, 0);
 
+    // Rest pose: arms down at the sides instead of the T-pose the file is saved in (animations replace this).
+    const leftArm = humanoid.getNormalizedBoneNode("leftUpperArm");
+    const rightArm = humanoid.getNormalizedBoneNode("rightUpperArm");
+    if (leftArm) leftArm.rotation.z = -ARM_DROP;
+    if (rightArm) rightArm.rotation.z = ARM_DROP;
+
     // Breathing: a slight chest lift.
     const chest = humanoid.getNormalizedBoneNode("chest") ?? humanoid.getNormalizedBoneNode("spine");
     if (chest) chest.rotation.x = -input.breath * 0.015;
@@ -80,12 +91,21 @@ export class VrmCharacter implements Character {
     this.root.worldToLocal(this.lookAtTarget.position);
     expressionManager?.setValue("blink", input.blink);
 
-    this.vrm.update(input.dt);
+    // Advance physics in small steps. One long step (a slow render tier, a stalled frame) makes spring bones
+    // overshoot wildly, and a huge one can fling the hair.
+    const elapsed = Math.min(input.dt, MAX_PHYSICS_ELAPSED_S);
+    const steps = Math.max(1, Math.ceil(elapsed / MAX_PHYSICS_STEP_S));
+    for (let i = 0; i < steps; i++) this.vrm.update(elapsed / steps);
+  }
+
+  resetPhysics(): void {
+    this.root.updateMatrixWorld(true);
+    this.vrm.springBoneManager?.reset();
   }
 
   segments(): BodySegment[] {
     this.root.updateMatrixWorld(true);
-    const scale = this.root.scale.x; // meters to world units (pixels), set by the stage
+    const scale = this.root.scale.x; // only the height normalization; world units are meters
     const result: BodySegment[] = [];
     for (const [from, to, radius] of BODY_PAIRS) {
       const a = this.vrm.humanoid.getNormalizedBoneNode(from);
