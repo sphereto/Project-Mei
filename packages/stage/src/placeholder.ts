@@ -9,6 +9,8 @@ import { TARGET_HEIGHT_M } from "./character";
 export class PlaceholderCharacter implements Character {
   readonly root = new THREE.Group();
   readonly label = "placeholder figure";
+  /** The legs hang from pivots 0.43 m up; seating her puts those at the edge. */
+  readonly seatOffsetM = 0.43;
 
   private readonly head = new THREE.Group();
   private readonly torso: THREE.Mesh;
@@ -117,11 +119,14 @@ export class PlaceholderCharacter implements Character {
     // Walking: legs and arms swing in opposition, and the body bobs twice per cycle (once per step).
     const swing = input.walk.blend;
     const sine = Math.sin(input.walk.phase);
-    this.legs[0]!.rotation.x = sine * 0.55 * swing;
-    this.legs[1]!.rotation.x = -sine * 0.55 * swing;
+    // Sitting on an edge: the legs hang down and kick lazily, out of step with each other.
+    const sit = input.sit;
+    const kick = Math.sin(input.time * 2) * 0.12;
+    this.legs[0]!.rotation.x = sine * 0.55 * swing * (1 - sit) + (-0.2 + kick) * sit;
+    this.legs[1]!.rotation.x = -sine * 0.55 * swing * (1 - sit) + (-0.2 - kick) * sit;
     this.arms[0]!.rotation.x = -sine * 0.4 * swing;
     this.arms[1]!.rotation.x = sine * 0.4 * swing;
-    this.walkBob = Math.abs(Math.cos(input.walk.phase)) * 0.025 * swing;
+    this.walkBob = Math.abs(Math.cos(input.walk.phase)) * 0.025 * swing * (1 - sit);
     this.torso.position.y = 0.98 + this.walkBob;
     this.head.position.y = 1.36 + this.walkBob;
     // Breathing swells the torso a little.

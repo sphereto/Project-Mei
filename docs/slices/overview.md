@@ -33,7 +33,8 @@ Status: Slice 1 is built and verified as far as Linux allows (it still needs its
 checklist in `slice-01-she-appears.md`). Slice 2 increment 2a (simulation core) is built too.
 Slice 3a increment 1 (the brain drives her walking; closing the Stage does not stop her) is built; see
 `slice-03a-driven-by-the-brain.md`. Slice 3b increment 1 (drag, fall, hide at the edge, peek) is built; see
-`slice-03b-she-can-be-moved.md`.
+`slice-03b-she-can-be-moved.md`. Slice 3c increment 1 (sit on window title bars) is built; see
+`slice-03c-she-perches.md`.
 The permission broker's first version arrives in Slice 6, before any sensing beyond her own windows and cursor.
 
 | Slice | Name | Size | Demo |

@@ -26,6 +26,10 @@ const LEG_SWING = 0.5;
 const KNEE_BEND = 0.7;
 const ARM_SWING = 0.35;
 const HIP_BOB = 0.012;
+/** Sitting on an edge: thigh forward, shin down, a little kicking (radians). */
+const SIT_THIGH = 1.45;
+const SIT_KNEE = 1.4;
+const SIT_KICK = 0.15;
 const MAX_PHYSICS_STEP_S = 1 / 30;
 const MAX_PHYSICS_ELAPSED_S = 0.1;
 
@@ -36,6 +40,7 @@ export class VrmCharacter implements Character {
   private readonly scale: number;
   /** Where the hips sit when standing, so the walk bob can be added to it. */
   private readonly hipsRestY: number | null;
+  readonly seatOffsetM: number;
 
   private constructor(private readonly vrm: VRM, label: string) {
     this.label = label;
@@ -50,7 +55,12 @@ export class VrmCharacter implements Character {
     this.root.scale.setScalar(this.scale);
     // Stand on y = 0.
     vrm.scene.position.y -= box.min.y;
-    this.hipsRestY = vrm.humanoid.getNormalizedBoneNode("hips")?.position.y ?? null;
+    const hips = vrm.humanoid.getNormalizedBoneNode("hips");
+    this.hipsRestY = hips?.position.y ?? null;
+    // How high the pelvis is above the feet when standing (the root is at the origin here), less a little so she
+    // sits on the edge rather than with the hip joint on it.
+    this.root.updateMatrixWorld(true);
+    this.seatOffsetM = hips ? Math.max(0, hips.getWorldPosition(new THREE.Vector3()).y - 0.05) : TARGET_HEIGHT_M * 0.5;
   }
 
   /** Parses a .vrm file (VRM 0.x or 1.0). Throws if the file is not a valid VRM. */
@@ -91,7 +101,7 @@ export class VrmCharacter implements Character {
     if (leftArm) leftArm.rotation.z = -ARM_DROP;
     if (rightArm) rightArm.rotation.z = ARM_DROP;
 
-    this.applyWalk(input.walk.blend, input.walk.phase);
+    this.applyWalk(input.walk.blend, input.walk.phase, input.sit, input.time);
 
     // Breathing: a slight chest lift.
     const chest = humanoid.getNormalizedBoneNode("chest") ?? humanoid.getNormalizedBoneNode("spine");
@@ -115,7 +125,7 @@ export class VrmCharacter implements Character {
    *
    * Rotation sign: on a bone that hangs down, a negative rotation about x swings it forward (toward the viewer).
    */
-  private applyWalk(blend: number, phase: number): void {
+  private applyWalk(blend: number, phase: number, sit: number, time: number): void {
     const bone = (name: VRMHumanBoneName) => this.vrm.humanoid.getNormalizedBoneNode(name);
     const sides = [
       { thigh: bone("leftUpperLeg"), knee: bone("leftLowerLeg"), upperArm: bone("leftUpperArm"), offset: 0 },
@@ -124,15 +134,21 @@ export class VrmCharacter implements Character {
     for (const [i, side] of sides.entries()) {
       const angle = phase + side.offset;
       const swing = Math.sin(angle);
-      if (side.thigh) side.thigh.rotation.x = -swing * LEG_SWING * blend;
+      const standing = 1 - sit;
+      const kick = Math.sin(time * 1.8 + side.offset) * SIT_KICK;
+      if (side.thigh) side.thigh.rotation.x = -swing * LEG_SWING * blend * standing - SIT_THIGH * sit;
       // The knee bends while the leg swings forward (the foot is lifted), and stays straight otherwise.
-      if (side.knee) side.knee.rotation.x = Math.max(0, Math.cos(angle)) * KNEE_BEND * blend;
+      if (side.knee) {
+        side.knee.rotation.x = Math.max(0, Math.cos(angle)) * KNEE_BEND * blend * standing + (SIT_KNEE + kick) * sit;
+      }
       // Arms swing against the leg on the same side. `upperArm` rotation.z (the arm drop) is set elsewhere.
-      if (side.upperArm) side.upperArm.rotation.x = (i === 0 ? 1 : -1) * Math.sin(phase) * ARM_SWING * blend;
+      if (side.upperArm) {
+        side.upperArm.rotation.x = (i === 0 ? 1 : -1) * Math.sin(phase) * ARM_SWING * blend * standing;
+      }
     }
     const hips = bone("hips");
     if (hips && this.hipsRestY !== null) {
-      hips.position.y = this.hipsRestY - Math.abs(Math.cos(phase)) * HIP_BOB * blend;
+      hips.position.y = this.hipsRestY - Math.abs(Math.cos(phase)) * HIP_BOB * blend * (1 - sit);
     }
   }
 

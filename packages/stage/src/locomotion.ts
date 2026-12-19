@@ -19,8 +19,21 @@ export type Directive =
   | { type: "goTo"; fromX: number; toX: number; speedPxPerS: number; startMs: number }
   | { type: "stand"; x: number }
   | { type: "held"; x: number }
-  | { type: "fall"; x: number; fromY: number; gravityPxPerS2: number; startMs: number }
+  | { type: "fall"; x: number; fromY: number; toY: number; gravityPxPerS2: number; startMs: number }
+  | { type: "perch"; windowId: number; relX: number; x: number; y: number }
   | { type: "hide"; side: Side; hiddenX: number; peekX: number; peeking: boolean };
+
+/**
+ * The top edge of a window as a place to sit. `y` is the height of the edge above the floor line (Stage pixels);
+ * `visible` lists the stretches of the edge that no other window covers.
+ */
+export interface Perch {
+  id: number;
+  left: number;
+  right: number;
+  y: number;
+  visible: [number, number][];
+}
 
 /** What the Stage tells the engine about the user's hands on her. */
 export type BodyEvent =
@@ -53,20 +66,31 @@ export interface Pose {
   /** -1 walking left, 1 walking right, 0 standing. While hiding: the way she faces (toward the screen). */
   direction: -1 | 0 | 1;
   /** `free`: on the floor; `held`: the user has her (the Stage places her); `falling`; `hidden`: at the screen edge. */
-  mode: "free" | "held" | "falling" | "hidden";
+  mode: "free" | "held" | "falling" | "hidden" | "perched";
+  /** While perched: which window, and how far from its left edge she sits. */
+  perch: { windowId: number; relX: number } | null;
   /** Hidden and sliding out to look at the pointer. */
   peeking: boolean;
 }
 
 /** Position, and whether she is still walking, at an engine time. */
 export function poseAt(directive: Directive, engineMs: number): Pose {
-  const base = { y: 0, walking: false, direction: 0 as const, mode: "free" as const, peeking: false };
+  const base = { y: 0, walking: false, direction: 0 as const, mode: "free" as const, peeking: false, perch: null };
   if (directive.type === "stand") return { ...base, x: directive.x };
   if (directive.type === "held") return { ...base, x: directive.x, mode: "held" };
   if (directive.type === "fall") {
     const t = Math.max(0, (engineMs - directive.startMs) / 1000);
-    const y = Math.max(0, directive.fromY - 0.5 * directive.gravityPxPerS2 * t * t);
-    return { ...base, x: directive.x, y, mode: y > 0 ? "falling" : "free" };
+    const y = Math.max(directive.toY, directive.fromY - 0.5 * directive.gravityPxPerS2 * t * t);
+    return { ...base, x: directive.x, y, mode: y > directive.toY ? "falling" : "free" };
+  }
+  if (directive.type === "perch") {
+    return {
+      ...base,
+      x: directive.x,
+      y: directive.y,
+      mode: "perched",
+      perch: { windowId: directive.windowId, relX: directive.relX },
+    };
   }
   if (directive.type === "hide") {
     return {

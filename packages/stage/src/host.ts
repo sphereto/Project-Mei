@@ -2,7 +2,7 @@
 // (development and tests). The rest of the code only talks to this interface.
 
 import type { Shape } from "./hitmap";
-import type { BodyEvent, BodyView, Directive, EngineEvent, Floor } from "./locomotion";
+import type { BodyEvent, BodyView, Directive, EngineEvent, Floor, Perch } from "./locomotion";
 
 export interface CursorPoint {
   x: number;
@@ -10,6 +10,8 @@ export interface CursorPoint {
 }
 
 export interface RendererOptions {
+  /** How far above the bottom of the screen her feet rest. Optional: the engine and renderer share this number. */
+  floorMarginPx?: number;
   debug: boolean;
   quality: string | null;
 }
@@ -34,6 +36,10 @@ export interface Host {
   engineAttach(floor: Floor): Promise<BodyView | null>;
   /** Called whenever the engine starts a new activity. */
   onEngineEvent(callback: (event: EngineEvent) => void): void;
+  /** The window edges she can sit on right now (empty when the host cannot see windows). */
+  getSurfaces(): Promise<Perch[]>;
+  /** Called whenever the window edges change. */
+  onSurfaces(callback: (perches: Perch[]) => void): void;
   /** Tells the engine what the user did to her (picked her up, let go, poked her, came near). */
   bodyEvent(event: BodyEvent): void;
 }
@@ -96,8 +102,21 @@ async function createTauriHost(): Promise<Host> {
     bodyEvent(event) {
       void invoke("engine_body_event", { event });
     },
+    async getSurfaces() {
+      try {
+        return await invoke<Perch[]>("get_surfaces");
+      } catch {
+        return [];
+      }
+    },
+    onSurfaces(callback) {
+      void listen<Perch[]>("surfaces", (event) => callback(event.payload));
+    },
   };
 }
+
+/** A made-up window for `?demo=perch` in a browser tab: its top edge is 300 px above the floor. */
+const demoPerch: Perch = { id: 1, left: 300, right: 900, y: 300, visible: [[300, 900]] };
 
 function createBrowserHost(): Host {
   const params = new URLSearchParams(window.location.search);
@@ -132,6 +151,8 @@ function createBrowserHost(): Host {
       let directive: Directive = { type: "stand", x: floor.maxX };
       if (params.get("walk") === "1") {
         directive = { type: "goTo", fromX: floor.minX, toX: floor.maxX, speedPxPerS: 100, startMs };
+      } else if (demo === "perch") {
+        directive = { type: "perch", windowId: demoPerch.id, relX: 300, x: demoPerch.left + 300, y: demoPerch.y };
       } else if (demo) {
         const side = demo.endsWith("Right") ? "right" : "left";
         const sign = side === "left" ? -1 : 1;
@@ -148,5 +169,9 @@ function createBrowserHost(): Host {
     },
     onEngineEvent() {},
     bodyEvent() {},
+    async getSurfaces() {
+      return params.get("demo") === "perch" ? [demoPerch] : [];
+    },
+    onSurfaces() {},
   };
 }

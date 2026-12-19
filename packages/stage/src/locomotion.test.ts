@@ -95,7 +95,7 @@ describe("being handled", () => {
   });
 
   it("falls with gravity and then is free on the floor", () => {
-    const fall: Directive = { type: "fall", x: 300, fromY: 400, gravityPxPerS2: 2500, startMs: 1000 };
+    const fall: Directive = { type: "fall", x: 300, fromY: 400, toY: 0, gravityPxPerS2: 2500, startMs: 1000 };
     expect(poseAt(fall, 1000)).toMatchObject({ x: 300, y: 400, mode: "falling" });
     // After 0.4 s she has dropped 0.5 * 2500 * 0.16 = 200 px.
     expect(poseAt(fall, 1400).y).toBeCloseTo(200, 6);
@@ -113,5 +113,18 @@ describe("being handled", () => {
   it("works out insets so a sliver or a peek stays on screen", () => {
     // 170 px margin, 60 px half body: hidden centre at 25 - 60 = -35 px, so 205 px beyond the floor's end.
     expect(edgeInsets(170, 60, 25, 90)).toEqual({ hideInset: 205, peekInset: 140 });
+  });
+});
+
+describe("windows", () => {
+  it("lands a fall on a window edge instead of the floor", () => {
+    const fall: Directive = { type: "fall", x: 300, fromY: 700, toY: 450, gravityPxPerS2: 2500, startMs: 0 };
+    expect(poseAt(fall, 0)).toMatchObject({ y: 700, mode: "falling" });
+    expect(poseAt(fall, 10_000)).toMatchObject({ y: 450, mode: "free" });
+  });
+
+  it("sits on a window", () => {
+    const sit: Directive = { type: "perch", windowId: 7, relX: 300, x: 600, y: 450 };
+    expect(poseAt(sit, 0)).toMatchObject({ x: 600, y: 450, mode: "perched", perch: { windowId: 7, relX: 300 } });
   });
 });

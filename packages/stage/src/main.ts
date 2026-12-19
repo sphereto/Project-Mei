@@ -23,6 +23,7 @@ async function main(): Promise<void> {
       debugCanvas: options.debug ? debugCanvas : null,
       host,
       quality: resolveQuality(options.quality),
+      floorMarginPx: options.floorMarginPx,
     });
   } catch (error) {
     host.log(`could not start WebGL: ${String(error)}`);

@@ -5,8 +5,10 @@
 //! There is no polling. The thread waits on a channel with a timeout equal to "time until the brain's next
 //! deadline", so it wakes up exactly when something changes or when the Stage asks for something.
 
-use brain::{ActivitiesProfile, BodyView, Brain, Floor};
+use brain::{ActivitiesProfile, BodyView, Brain, Floor, Perch};
 use sim::SimProfile;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -35,6 +37,8 @@ pub enum BodyEvent {
 /// What the rest of the app can ask the engine to do.
 enum Command {
     Body(BodyEvent),
+    /// The window edges she could sit on changed.
+    Surfaces(Vec<Perch>),
     /// A Stage came up (or was resized) and reports how much floor it has. Answer with where she is.
     Attach {
         floor: Floor,
@@ -45,9 +49,21 @@ enum Command {
 /// A handle for talking to the engine thread. Cheap to share between threads.
 pub struct EngineHandle {
     commands: Sender<Command>,
+    /// Set by the engine thread while the windows matter (she is held, falling or sitting on one). The window
+    /// watcher looks often while this is set and rarely otherwise.
+    fast_surfaces: Arc<AtomicBool>,
 }
 
 impl EngineHandle {
+    /// Passes on the current window edges. Does not wait.
+    pub fn set_surfaces(&self, perches: Vec<Perch>) {
+        let _ = self.commands.send(Command::Surfaces(perches));
+    }
+
+    pub fn wants_fast_surfaces(&self) -> bool {
+        self.fast_surfaces.load(Ordering::Relaxed)
+    }
+
     /// Passes on something the user did to her. Does not wait: the answer arrives as an `engine-event`.
     pub fn body_event(&self, event: BodyEvent) -> Result<(), String> {
         self.commands
@@ -80,15 +96,20 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
     let floor = Floor::new(0.0, 1600.0);
     let (mut brain, _first) = Brain::new(sim_profile, activities, seed, floor);
     let (commands, inbox) = mpsc::channel();
+    let fast_surfaces = Arc::new(AtomicBool::new(false));
+    let fast_for_thread = fast_surfaces.clone();
 
     thread::Builder::new()
         .name("engine".into())
-        .spawn(move || run(&mut brain, &inbox, &app))
+        .spawn(move || run(&mut brain, &inbox, &app, &fast_for_thread))
         .map_err(|e| e.to_string())?;
     if crate::logging() {
         eprintln!("[engine] started (seed {seed})");
     }
-    Ok(EngineHandle { commands })
+    Ok(EngineHandle {
+        commands,
+        fast_surfaces,
+    })
 }
 
 fn clock_seed() -> u64 {
@@ -98,7 +119,7 @@ fn clock_seed() -> u64 {
         .unwrap_or(1)
 }
 
-fn run(brain: &mut Brain, inbox: &Receiver<Command>, app: &AppHandle) {
+fn run(brain: &mut Brain, inbox: &Receiver<Command>, app: &AppHandle, fast_surfaces: &AtomicBool) {
     // Engine time is milliseconds since this program started. (Saving and restoring a life comes with the store.)
     let started = Instant::now();
     let now_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -137,6 +158,16 @@ fn run(brain: &mut Brain, inbox: &Receiver<Command>, app: &AppHandle) {
                 }
                 let _ = app.emit("engine-event", event);
             }
+        } else if let Some(Command::Surfaces(perches)) = command {
+            for event in brain.set_surfaces(now_ms(), perches) {
+                if crate::logging() {
+                    eprintln!(
+                        "[engine] windows changed: {} -> {:?}",
+                        event.activity, event.directive
+                    );
+                }
+                let _ = app.emit("engine-event", event);
+            }
         } else if let Some(Command::Attach { floor, reply }) = command {
             // A new Stage means nobody is holding her any more.
             if let Some(event) = brain.release_if_held(now_ms()) {
@@ -152,5 +183,6 @@ fn run(brain: &mut Brain, inbox: &Receiver<Command>, app: &AppHandle) {
             }
             let _ = reply.send(brain.view());
         }
+        fast_surfaces.store(brain.wants_fast_surfaces(), Ordering::Relaxed);
     }
 }

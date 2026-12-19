@@ -11,6 +11,7 @@
 
 mod profile;
 mod rng;
+pub mod surfaces;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,7 @@ pub use profile::{
     ActivitiesProfile, ActivityDef, ActivityKind, ForcedStates, ProfileError, StateDef,
 };
 pub use rng::Rng;
+pub use surfaces::{Perch, WindowRect};
 
 use serde::{Deserialize, Serialize};
 use sim::{Sim, SimProfile, SimState};
@@ -106,8 +108,19 @@ pub enum Directive {
     Fall {
         x: f64,
         from_y: f64,
+        /// Height where she stops: 0 for the floor, or the height of a window's top edge.
+        to_y: f64,
         gravity_px_per_s2: f64,
         start_ms: u64,
+    },
+    /// Sitting on a window's top edge. The Stage keeps her on the window as it moves (x is the window's left edge
+    /// plus `rel_x`, height is the edge's height); `x` and `y` are where she was when last heard about.
+    #[serde(rename_all = "camelCase")]
+    Perch {
+        window_id: u64,
+        rel_x: f64,
+        x: f64,
+        y: f64,
     },
     /// Hiding at the edge of the screen. `peeking` slides her out to `peek_x` to look at the pointer.
     #[serde(rename_all = "camelCase")]
@@ -147,6 +160,7 @@ enum Doing {
     Held,
     Falling,
     Hidden,
+    Perched,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +189,8 @@ pub struct Brain {
     current: Current,
     /// The activity before `current`, used for the repeat penalty.
     previous: Option<usize>,
+    /// Window edges she can sit on, as last reported by the Stage. Not saved: the host reports them again.
+    perches: Vec<Perch>,
 }
 
 impl Brain {
@@ -200,6 +216,7 @@ impl Brain {
             floor,
             current: placeholder,
             previous: None,
+            perches: Vec::new(),
         };
         let first = brain.choose_next(0, start_x);
         (brain, vec![first])
@@ -227,6 +244,7 @@ impl Brain {
             floor: snapshot.floor,
             current: snapshot.current,
             previous: snapshot.previous,
+            perches: Vec::new(),
         })
     }
 
@@ -258,6 +276,7 @@ impl Brain {
             Doing::Held => "held",
             Doing::Falling => "falling",
             Doing::Hidden => "hidden",
+            Doing::Perched => "perched",
         }
     }
 
@@ -280,7 +299,7 @@ impl Brain {
                 speed_px_per_s,
                 start_ms,
             } => walk_position(*from_x, *to_x, *speed_px_per_s, *start_ms, at_ms),
-            Directive::Held { x } | Directive::Fall { x, .. } => *x,
+            Directive::Held { x } | Directive::Fall { x, .. } | Directive::Perch { x, .. } => *x,
             Directive::Hide {
                 hidden_x,
                 peek_x,
@@ -316,9 +335,16 @@ impl Brain {
                 let x = self.position_at(step_to);
                 match self.current.doing {
                     Doing::Activity(_) => events.push(self.choose_next(step_to, x)),
-                    Doing::Falling => events.push(self.land(step_to, x)),
-                    // Being held or hidden has no end time (ends_ms is the far future), so this cannot be reached.
-                    Doing::Held | Doing::Hidden => break,
+                    Doing::Falling => {
+                        let to_y = match self.current.directive {
+                            Directive::Fall { to_y, .. } => to_y,
+                            _ => 0.0,
+                        };
+                        events.push(self.land(step_to, x, to_y));
+                    }
+                    // Being held, hidden or perched has no end time (ends_ms is the far future), so this
+                    // cannot be reached.
+                    Doing::Held | Doing::Hidden | Doing::Perched => break,
                 }
             }
         }
@@ -335,7 +361,7 @@ impl Brain {
         self.floor = floor;
         match self.current.directive {
             // Hands off: the user is holding her, or she is in the air and lands on whatever floor exists then.
-            Directive::Held { .. } | Directive::Fall { .. } => None,
+            Directive::Held { .. } | Directive::Fall { .. } | Directive::Perch { .. } => None,
             Directive::Hide { side, peeking, .. } => Some(self.hide(now, side, peeking)),
             _ => {
                 let x = self.position_at(now).clamp(floor.min_x, floor.max_x);
@@ -352,20 +378,71 @@ impl Brain {
         self.set_current(Doing::Held, now_ms, u64::MAX, Directive::Held { x })
     }
 
-    /// The user let go at `x`, `y` pixels above the floor. She falls, or lands at once if she is on the floor.
+    /// The user let go at `x`, `y` pixels above the floor. She falls, or lands at once if she is already down.
     pub fn drop_at(&mut self, now_ms: u64, x: f64, y: f64) -> Event {
         self.advance_to(now_ms);
-        if y <= LANDED_PX {
-            return self.land(now_ms, x);
+        self.fall(now_ms, x, y)
+    }
+
+    /// Starts a fall from height `y`: down to the highest window edge that can hold her at `x`, or to the floor.
+    fn fall(&mut self, now_ms: u64, x: f64, y: f64) -> Event {
+        let to_y = surfaces::landing(&self.perches, x, y).map_or(0.0, |p| p.y);
+        let height = y - to_y;
+        if height <= LANDED_PX {
+            return self.land(now_ms, x, to_y);
         }
-        let fall_ms = ((2.0 * y / GRAVITY_PX_PER_S2).sqrt() * 1000.0).ceil() as u64;
+        let fall_ms = ((2.0 * height / GRAVITY_PX_PER_S2).sqrt() * 1000.0).ceil() as u64;
         let directive = Directive::Fall {
             x,
             from_y: y,
+            to_y,
             gravity_px_per_s2: GRAVITY_PX_PER_S2,
             start_ms: now_ms,
         };
         self.set_current(Doing::Falling, now_ms, now_ms + fall_ms.max(1), directive)
+    }
+
+    // ----- windows -----
+
+    /// The Stage (or the host) reports where the window edges are now. If she is sitting on one, she goes with it;
+    /// if it has gone, or is now covered where she sits, she falls. Returns the events that follow.
+    pub fn set_surfaces(&mut self, now_ms: u64, perches: Vec<Perch>) -> Vec<Event> {
+        let mut events = self.advance_to(now_ms);
+        self.perches = perches;
+        if let Directive::Perch {
+            window_id,
+            rel_x,
+            y,
+            ..
+        } = self.current.directive
+        {
+            match self.perches.iter().find(|p| p.id == window_id) {
+                Some(p) if p.holds(p.left + rel_x) => {
+                    // She rides along. The Stage already follows the window, so there is nothing to announce;
+                    // just remember where she is for later.
+                    self.current.directive = Directive::Perch {
+                        window_id,
+                        rel_x,
+                        x: p.left + rel_x,
+                        y: p.y,
+                    };
+                }
+                _ => {
+                    let x = self.position_at(now_ms);
+                    events.push(self.fall(now_ms, x, y));
+                }
+            }
+        }
+        events
+    }
+
+    /// True while something about the windows matters right now (she is held, falling or sitting on one), so
+    /// the host should look at them often. Otherwise it can look rarely.
+    pub fn wants_fast_surfaces(&self) -> bool {
+        matches!(
+            self.current.doing,
+            Doing::Held | Doing::Falling | Doing::Perched
+        )
     }
 
     /// A press on her that was not a drag. Only means something while she is hiding: she comes out.
@@ -415,6 +492,7 @@ impl Brain {
             Doing::Held => &self.activities.states.held.contexts,
             Doing::Falling => &self.activities.states.falling.contexts,
             Doing::Hidden => &self.activities.states.hidden.contexts,
+            Doing::Perched => &self.activities.states.perched.contexts,
         }
         .iter()
         .map(String::as_str)
@@ -513,8 +591,28 @@ impl Brain {
         }
     }
 
-    /// She touched down at `x`. Near either end of the floor she goes to hide there; otherwise she stands up.
-    fn land(&mut self, now_ms: u64, x: f64) -> Event {
+    /// She touched down at `x`, at height `y`. On a window edge she sits there. On the floor, near either end of
+    /// it she goes to hide; otherwise she stands up.
+    fn land(&mut self, now_ms: u64, x: f64, y: f64) -> Event {
+        if y > LANDED_PX {
+            let seat = self
+                .perches
+                .iter()
+                .find(|p| (p.y - y).abs() <= 1.0 && p.holds(x));
+            return match seat {
+                Some(p) => {
+                    let directive = Directive::Perch {
+                        window_id: p.id,
+                        rel_x: x - p.left,
+                        x,
+                        y: p.y,
+                    };
+                    self.set_current(Doing::Perched, now_ms, u64::MAX, directive)
+                }
+                // The window moved or went away while she fell: carry on falling from here.
+                None => self.fall(now_ms, x, y),
+            };
+        }
         if x < self.floor.min_x - EDGE_ZONE_PX {
             return self.hide(now_ms, Side::Left, false);
         }

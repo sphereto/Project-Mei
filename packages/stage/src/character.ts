@@ -16,6 +16,8 @@ export interface CharacterInput {
   lookTarget: THREE.Vector3;
   /** How she is moving along the floor. */
   walk: WalkInput;
+  /** 0 standing to 1 sitting on an edge (thighs forward, lower legs hanging, a little kicking). */
+  sit: number;
 }
 
 /** Locomotion state for the walk cycle. */
@@ -39,6 +41,8 @@ export interface Character {
   readonly root: THREE.Object3D;
   /** Human-readable description for the debug HUD. */
   readonly label: string;
+  /** How far below the seated hip the feet are standing, in meters: lower her root by this much to seat her on an edge. */
+  readonly seatOffsetM: number;
   /** World position of the head, used as the gaze origin. */
   headPosition(target: THREE.Vector3): THREE.Vector3;
   update(input: CharacterInput): void;

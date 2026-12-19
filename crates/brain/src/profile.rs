@@ -34,6 +34,8 @@ pub struct ForcedStates {
     pub falling: StateDef,
     #[serde(default)]
     pub hidden: StateDef,
+    #[serde(default)]
+    pub perched: StateDef,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

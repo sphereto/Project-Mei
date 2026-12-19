@@ -54,6 +54,12 @@
         "awake",
         "resting"
       ]
+    },
+    "perched": {
+      "contexts": [
+        "awake",
+        "resting"
+      ]
     }
   }
 }

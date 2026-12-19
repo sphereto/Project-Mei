@@ -41,6 +41,7 @@ describe("VrmCharacter", () => {
       breath: 0.5,
       lookTarget: new THREE.Vector3(1, 1, 3),
       walk: { blend: 0, phase: 0 },
+      sit: 0,
     });
     expect(Number.isFinite(character.headPosition(new THREE.Vector3()).x)).toBe(true);
   });
@@ -57,6 +58,7 @@ describe("VrmCharacter physics and pose", () => {
         breath: 0,
         lookTarget: new THREE.Vector3(0, 1, 3),
       walk: { blend: 0, phase: 0 },
+      sit: 0,
       });
     }
   };
@@ -103,6 +105,7 @@ describe("VrmCharacter physics and pose", () => {
       breath: 0,
       lookTarget: new THREE.Vector3(0, 1, 3),
       walk: { blend: 0, phase: 0 },
+      sit: 0,
     });
     expect(sidewaysOffset(character)).toBeLessThan(0.3);
   });
@@ -125,6 +128,7 @@ describe("VrmCharacter walking", () => {
     breath: 0,
     lookTarget: new THREE.Vector3(0, 1, 3),
     walk: { blend, phase },
+    sit: 0,
   });
 
   it("swings the legs in opposition while walking and keeps them still when standing", async () => {

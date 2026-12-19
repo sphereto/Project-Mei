@@ -12,10 +12,10 @@ Current crates:
 | Crate | Purpose |
 |---|---|
 | `sim` | Needs and emotions advanced lazily over elapsed time; threshold crossings; input journal; snapshot and restore (Slice 2a) |
-| `brain` | Chooses what she does (stand or walk) by utility scoring with a seeded softmax; the engine-side virtual body; deadline-driven, snapshot and restore (Slice 3a) |
+| `brain` | Chooses what she does (stand or walk) by utility scoring with a seeded softmax; the engine-side virtual body; deadline-driven, snapshot and restore; handled states (held, falling, hidden at an edge, perched on a window) and the window-edge geometry (Slices 3a-3c) |
 | `engine-cli` | Headless host. `engine-cli simulate` fast-forwards days of simulated life; `engine-cli life` prints what she chooses to do |
 | `overlay-core` | Pure logic for the Stage window: hit-map shapes, click-through state machine, cursor sampling rate (Slice 1) |
-| `platform-win` | Win32 adapters behind safe functions; the only crate allowed `unsafe` (Slice 1) |
+| `platform-win` | Win32 adapters behind safe functions (cursor, full-screen check, window list); the only crate allowed `unsafe` (Slices 1, 3c) |
 | `engine-core` | Placeholder that proved CI in Slice 0. Delete once a second real crate has shipped |
 
 Try it:

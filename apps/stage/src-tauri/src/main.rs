@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod perception;
 
 use brain::{BodyView, Floor};
 use overlay_core::{ClickThrough, HitMap, Shape, sample_interval_ms, should_hide};
@@ -32,6 +33,9 @@ use tauri::{
 };
 
 const STAGE: &str = "stage";
+/// How far above the bottom of the screen her feet rest (the floor line). The renderer is told this number, so the
+/// engine and the renderer agree on what "height above the floor" means.
+const FLOOR_MARGIN_PX: f64 = 48.0;
 
 /// Set `COMPANION_LOG=1` to print what the native side is doing (first-run checks, debugging).
 fn logging() -> bool {
@@ -136,6 +140,12 @@ fn engine_attach(
     })
 }
 
+/// The window edges she can sit on right now (the watcher also sends a `surfaces` event whenever they change).
+#[tauri::command]
+fn get_surfaces(state: State<'_, perception::SurfacesState>) -> Vec<brain::Perch> {
+    state.latest()
+}
+
 /// The renderer reports what the user did to her: pick her up, let go, poke her, come near.
 #[tauri::command]
 fn engine_body_event(
@@ -146,7 +156,9 @@ fn engine_body_event(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RendererOptions {
+    floor_margin_px: f64,
     debug: bool,
     quality: Option<String>,
 }
@@ -155,6 +167,7 @@ struct RendererOptions {
 #[tauri::command]
 fn renderer_options() -> RendererOptions {
     RendererOptions {
+        floor_margin_px: FLOOR_MARGIN_PX,
         debug: std::env::var_os("COMPANION_DEBUG").is_some(),
         quality: std::env::var("COMPANION_QUALITY").ok(),
     }
@@ -233,6 +246,10 @@ fn open_stage(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let window = create_stage(app)?;
     let alive = Arc::new(AtomicBool::new(true));
     *control.alive.lock().unwrap_or_else(|p| p.into_inner()) = Some(alive.clone());
+    let watcher = window.clone();
+    let watcher_app = app.clone();
+    let watcher_alive = alive.clone();
+    thread::spawn(move || perception::run(watcher, watcher_app, watcher_alive));
     thread::spawn(move || run_cursor_loop(window, shared, alive));
     if logging() {
         eprintln!("[stage] window opened");
@@ -440,6 +457,7 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(shared)
         .manage(StageControl::default())
+        .manage(perception::SurfacesState::default())
         .invoke_handler(tauri::generate_handler![
             set_hit_shapes,
             stage_ready,
@@ -447,7 +465,8 @@ fn main() {
             renderer_log,
             renderer_options,
             engine_attach,
-            engine_body_event
+            engine_body_event,
+            get_surfaces
         ])
         .setup(move |app| {
             let handle = app.handle();

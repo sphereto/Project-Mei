@@ -3,7 +3,7 @@ import { TARGET_HEIGHT_M, type Character } from "./character";
 import { capsulesFromSegments, shapesChanged, type Shape } from "./hitmap";
 import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
-import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Pose } from "./locomotion";
+import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Perch, type Pose } from "./locomotion";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
 /**
@@ -41,6 +41,8 @@ interface Placement {
   walking: boolean;
   direction: number;
   held: boolean;
+  /** Sitting on a window edge. */
+  perched: boolean;
 }
 
 export interface StageOptions {
@@ -48,6 +50,8 @@ export interface StageOptions {
   debugCanvas: HTMLCanvasElement | null;
   host: Host;
   quality: Quality;
+  /** Height of the floor line above the bottom of the screen, when the host dictates it. */
+  floorMarginPx?: number;
 }
 
 export class Stage {
@@ -74,6 +78,11 @@ export class Stage {
   /** Where she was last held, in Stage px (x) and px above the floor (y): where she stays until the engine reacts. */
   private heldAt = { x: 0, y: 0 };
   private nearTracking = false;
+  /** Height of the floor line above the bottom of the screen. The engine tells us, so both agree. */
+  private floorMargin = FLOOR_MARGIN_PX;
+  /** Window edges as last reported, and the smoothed 0..1 "sitting" amount. */
+  private surfaces: Perch[] = [];
+  private readonly sit = new Smoothed();
 
   private character: Character | null = null;
   private width = 1;
@@ -122,6 +131,8 @@ export class Stage {
     });
     options.host.onCursor((p) => (this.cursor = p));
     options.host.onEngineEvent((event) => this.body.apply(event));
+    if (options.floorMarginPx) this.floorMargin = options.floorMarginPx;
+    options.host.onSurfaces((perches) => (this.surfaces = perches));
     options.canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     options.canvas.addEventListener("pointermove", (e) => this.onPointerMove(e));
     options.canvas.addEventListener("pointerup", (e) => this.onPointerUp(e));
@@ -153,6 +164,7 @@ export class Stage {
   /** Asks the engine where she is. Until it answers (or when there is no engine) she stands at the right end. */
   async attachToEngine(): Promise<void> {
     await this.windowSized;
+    this.surfaces = await this.options.host.getSurfaces();
     const view = await this.options.host.engineAttach(this.floor);
     if (view) {
       this.body.attach(view, performance.now());
@@ -172,7 +184,7 @@ export class Stage {
     if (!character) return;
     const pose = this.body.pose(performance.now());
     const x = pose?.x ?? this.floor.maxX;
-    character.root.position.set(x / PX_PER_METER, FLOOR_MARGIN_PX / PX_PER_METER, 0);
+    character.root.position.set(x / PX_PER_METER, this.floorMargin / PX_PER_METER, 0);
     this.lastX = x;
     character.root.updateMatrixWorld(true);
     // Hair and cloth remember where they were; after a jump they must start from the new place.
@@ -181,7 +193,7 @@ export class Stage {
 
   /** Where she is while the user holds her (or has just let go and the engine has not answered yet). */
   private heldPlacement(): Placement {
-    return { x: this.heldAt.x, y: this.heldAt.y, walking: false, direction: 0, held: true };
+    return { x: this.heldAt.x, y: this.heldAt.y, walking: false, direction: 0, held: true, perched: false };
   }
 
   /** Turns the engine's pose into where to draw her this frame. */
@@ -198,7 +210,17 @@ export class Stage {
     this.wasHidden = hidden;
     if (pose.mode === "held") return this.heldPlacement();
     this.heldAt = { x: pose.x, y: pose.y };
-    return { x, y: pose.y, walking: pose.walking, direction: pose.direction, held: false };
+    if (pose.mode === "perched" && pose.perch) {
+      // Ride the window: its current left edge plus the distance she sits from it. The engine decides when she
+      // falls off (window gone or covered); until then she simply goes where the window goes.
+      const window = this.surfaces.find((p) => p.id === pose.perch?.windowId);
+      if (window) {
+        const x = Math.min(Math.max(window.left + pose.perch.relX, window.left), window.right);
+        return { x, y: window.y, walking: false, direction: 0, held: false, perched: true };
+      }
+      return { x: pose.x, y: pose.y, walking: false, direction: 0, held: false, perched: true };
+    }
+    return { x, y: pose.y, walking: pose.walking, direction: pose.direction, held: false, perched: false };
   }
 
   /** While she hides, tells the engine when the pointer comes near her edge (and when it goes away again). */
@@ -217,7 +239,7 @@ export class Stage {
     let near = false;
     if (cursor) {
       const edgeDistance = pose.direction > 0 ? cursor.x : this.width - cursor.x;
-      const bodyTop = this.height - FLOOR_MARGIN_PX - TARGET_HEIGHT_M * PX_PER_METER - 80;
+      const bodyTop = this.height - this.floorMargin - TARGET_HEIGHT_M * PX_PER_METER - 80;
       const inBand = cursor.y >= bodyTop;
       const limit = this.reportedNear ? NEAR_EDGE_LEAVE_PX : NEAR_EDGE_ENTER_PX;
       near = inBand && edgeDistance < limit;
@@ -255,7 +277,7 @@ export class Stage {
     this.heldAt = {
       x: Math.min(Math.max(feetX, 0), this.width),
       // Height of her feet above the floor line; keep her head on screen and her feet at or above the floor.
-      y: Math.min(Math.max(this.height - feetY - FLOOR_MARGIN_PX, 0), Math.max(0, this.height - FLOOR_MARGIN_PX - bodyPx - 4)),
+      y: Math.min(Math.max(this.height - feetY - this.floorMargin, 0), Math.max(0, this.height - this.floorMargin - bodyPx - 4)),
     };
   }
 
@@ -340,12 +362,14 @@ export class Stage {
     let walking = false;
     let direction = 0;
     let dangling = false;
+    // Sitting is eased in and out, so she settles onto the edge rather than snapping down to it.
+    const sit = this.sit.step(placed?.perched ? 1 : 0, dt, 10);
     if (placed) {
       const meters = placed.x / PX_PER_METER;
       if (this.lastX !== null) this.walkDistanceM += Math.abs(placed.x - this.lastX) / PX_PER_METER;
       this.lastX = placed.x;
       character.root.position.x = meters;
-      character.root.position.y = (FLOOR_MARGIN_PX + placed.y) / PX_PER_METER;
+      character.root.position.y = (this.floorMargin + placed.y) / PX_PER_METER - character.seatOffsetM * sit;
       walking = placed.walking;
       direction = placed.direction;
       dangling = placed.held;
@@ -381,6 +405,7 @@ export class Stage {
       lookTarget: this.lookTarget,
       // Held, she dangles: the legs sway slowly instead of walking.
       walk: dangling ? { blend: 0.3, phase: time * 4 } : { blend, phase: walkPhase(this.walkDistanceM) },
+      sit,
     });
 
     this.renderer.render(this.scene, this.camera);
@@ -438,6 +463,18 @@ export class Stage {
       ctx.moveTo(s.ax, s.ay);
       ctx.lineTo(s.bx, s.by);
       ctx.stroke();
+    }
+    // The window edges she may sit on (the uncovered stretches), in orange.
+    ctx.strokeStyle = "rgba(255, 150, 0, 0.95)";
+    ctx.lineWidth = 4;
+    for (const perch of this.surfaces) {
+      const edgeY = this.height - this.floorMargin - perch.y;
+      for (const [from, to] of perch.visible) {
+        ctx.beginPath();
+        ctx.moveTo(from, edgeY);
+        ctx.lineTo(to, edgeY);
+        ctx.stroke();
+      }
     }
     ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
     ctx.fillRect(8, 8, 330, 78);
