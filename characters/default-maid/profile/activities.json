@@ -34,6 +34,59 @@
       "repeatPenalty": 1.0,
       "speedPxPerSecond": 100,
       "minDistancePx": 200
+    },
+    {
+      "id": "rest",
+      "kind": "rest",
+      "contexts": [
+        "awake",
+        "resting"
+      ],
+      "baseUtility": 0.45,
+      "needWeights": {
+        "restfulness": -1.0,
+        "energy": -0.3
+      },
+      "repeatPenalty": 0.8,
+      "durationSeconds": [
+        60,
+        180
+      ]
+    },
+    {
+      "id": "sleep",
+      "kind": "sleep",
+      "contexts": [
+        "sleeping"
+      ],
+      "baseUtility": 2.0,
+      "needWeights": {
+        "energy": -6.0
+      },
+      "repeatPenalty": 0.6,
+      "durationSeconds": [
+        1800,
+        5400
+      ]
+    },
+    {
+      "id": "hideaway",
+      "kind": "hideaway",
+      "contexts": [
+        "awake",
+        "resting"
+      ],
+      "baseUtility": -0.9,
+      "needWeights": {
+        "social_desire": -0.8,
+        "boredom": -0.6
+      },
+      "repeatPenalty": 1.0,
+      "durationSeconds": [
+        120,
+        420
+      ],
+      "speedPxPerSecond": 100
     }
   ],
   "states": {
@@ -60,6 +113,110 @@
         "awake",
         "resting"
       ]
+    },
+    "reacting": {
+      "contexts": [
+        "awake",
+        "active",
+        "interacting"
+      ]
+    },
+    "fleeing": {
+      "contexts": [
+        "awake",
+        "active"
+      ]
+    },
+    "away": {
+      "contexts": [
+        "away",
+        "resting",
+        "userIdle"
+      ]
     }
-  }
+  },
+  "reactions": {
+    "pokeWindowSeconds": 8,
+    "fleeSpeedPxPerSecond": 260,
+    "poke": [
+      {
+        "kind": "notice",
+        "seconds": 1.6,
+        "emotions": {
+          "interest": 0.2,
+          "excitement": 0.1
+        }
+      },
+      {
+        "kind": "huff",
+        "seconds": 2.0,
+        "emotions": {
+          "frustration": 0.15,
+          "calmness": -0.1
+        }
+      },
+      {
+        "kind": "annoyed",
+        "seconds": 2.4,
+        "emotions": {
+          "frustration": 0.3,
+          "calmness": -0.15
+        }
+      },
+      {
+        "kind": "upset",
+        "seconds": 1.0,
+        "flee": true,
+        "emotions": {
+          "frustration": 0.4,
+          "embarrassment": 0.2,
+          "happiness": -0.2
+        }
+      }
+    ],
+    "pat": {
+      "kind": "happy",
+      "seconds": 3.0,
+      "emotions": {
+        "happiness": 0.2,
+        "calmness": 0.1,
+        "embarrassment": 0.1
+      }
+    },
+    "wake": {
+      "kind": "groggy",
+      "seconds": 2.5,
+      "emotions": {
+        "calmness": -0.1,
+        "frustration": 0.05
+      }
+    },
+    "landing": [
+      {
+        "kind": "startled",
+        "minFallPx": 250,
+        "seconds": 1.8,
+        "emotions": {
+          "excitement": 0.15,
+          "embarrassment": 0.05
+        }
+      },
+      {
+        "kind": "dizzy",
+        "minFallPx": 700,
+        "seconds": 3.0,
+        "emotions": {
+          "frustration": 0.1,
+          "calmness": -0.15,
+          "embarrassment": 0.15
+        }
+      }
+    ]
+  },
+  "wakeOn": [
+    "energy.low:down",
+    "energy.critical:down",
+    "energy.restored:up",
+    "boredom.high:up"
+  ]
 }

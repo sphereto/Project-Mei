@@ -132,7 +132,7 @@ fn she_stays_on_the_floor_and_walks_continuously() {
     let mut walks = 0;
     for event in first.into_iter().chain(brain.advance_to(6 * HOUR)) {
         match event.directive {
-            Directive::Stand { x } => {
+            Directive::Stand { x } | Directive::Settle { x, .. } => {
                 assert!(
                     (x - last_x).abs() < 1e-6,
                     "standing where the last activity ended"
@@ -210,6 +210,7 @@ fn needs_change_what_she_wants() {
                         directive: Directive::Stand { x: 900.0 },
                     },
                     previous: None,
+                    recent_pokes: Vec::new(),
                 },
             )
             .unwrap();
@@ -228,7 +229,13 @@ fn tiny_floor_means_she_only_stands() {
     let (sim, acts) = profiles();
     let (mut brain, _) = Brain::new(sim, acts, 9, Floor::new(0.0, 100.0));
     for e in brain.advance_to(HOUR) {
-        assert!(matches!(e.directive, Directive::Stand { .. }), "{e:?}");
+        assert!(
+            matches!(
+                e.directive,
+                Directive::Stand { .. } | Directive::Settle { .. }
+            ),
+            "{e:?}"
+        );
     }
 }
 
@@ -246,8 +253,10 @@ fn changing_the_floor_pulls_her_inside_and_she_chooses_again() {
     assert!(brain.position_at(brain.now_ms()) <= 300.0);
     for e in brain.advance_to(2 * HOUR) {
         match e.directive {
-            Directive::Stand { x } => assert!(x <= 300.0),
+            Directive::Stand { x } | Directive::Settle { x, .. } => assert!(x <= 300.0),
             Directive::GoTo { to_x, .. } => assert!(to_x <= 300.0),
+            // Her own choice to hide: she walks out of sight past the edge and stays a while.
+            Directive::Hide { .. } => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -257,7 +266,7 @@ fn changing_the_floor_pulls_her_inside_and_she_chooses_again() {
 fn the_simulation_runs_underneath() {
     let (mut brain, _) = new_brain(1);
     let before = brain.sim_state().needs["energy"];
-    brain.advance_to(4 * HOUR);
+    brain.advance_to(HOUR);
     assert!(
         brain.sim_state().needs["energy"] < before,
         "awake contexts drain energy"
@@ -351,7 +360,7 @@ fn drop_in_the_air_falls_then_lands_and_carries_on() {
         "she lands exactly when the fall ends"
     );
     assert!(
-        matches!(events[0].directive, Directive::Stand { x } | Directive::GoTo { from_x: x, .. } if (x - 900.0).abs() < 1e-9)
+        matches!(events[0].directive, Directive::Stand { x } | Directive::GoTo { from_x: x, .. } | Directive::React { x, .. } if (x - 900.0).abs() < 1e-9)
     );
 }
 
@@ -461,9 +470,8 @@ fn poking_a_hidden_her_brings_her_out_walking_inward() {
 }
 
 #[test]
-fn poking_a_standing_her_does_nothing_yet() {
+fn pointer_near_a_standing_her_does_nothing() {
     let (mut brain, _) = new_brain(1);
-    assert!(brain.poke(1_000).is_none());
     assert!(brain.pointer_near(1_100, true).is_none());
 }
 
@@ -788,6 +796,25 @@ mod perch_tests {
     }
 
     #[test]
+    fn she_does_not_get_up_from_a_window_but_still_feels_it() {
+        let (mut brain, _) = brain_dropped_onto(600.0, 700.0, &[window(7, 300.0, 900.0)]);
+        brain.advance_to(BODY + 5_000);
+        assert_eq!(brain.activity_id(), "perched");
+        let before = brain.sim_state().emotions["happiness"];
+        assert!(brain.pat(BODY + 6_000).is_none(), "no movement");
+        assert_eq!(brain.activity_id(), "perched");
+        assert!(brain.sim_state().emotions["happiness"] > before);
+    }
+
+    #[test]
+    fn landing_on_a_window_after_a_big_fall_is_not_a_shock() {
+        // 250 px of fall would startle her on the floor, but she sits down on the window calmly.
+        let (mut brain, _) = brain_dropped_onto(600.0, 700.0, &[window(7, 300.0, 900.0)]);
+        brain.advance_to(BODY + 5_000);
+        assert_eq!(brain.activity_id(), "perched");
+    }
+
+    #[test]
     fn dropped_beside_the_window_she_lands_on_the_floor_as_before() {
         let (brain, e) = brain_dropped_onto(1300.0, 700.0, &[window(7, 300.0, 900.0)]);
         let Directive::Fall { to_y, .. } = e.directive else {
@@ -932,5 +959,618 @@ mod perch_tests {
             serde_json::to_string(&p).unwrap(),
             r#"{"id":1,"left":0.0,"right":10.0,"y":5.0,"visible":[[0.0,10.0]]}"#
         );
+    }
+}
+
+// ----- reactions, rest and sleep -----
+
+mod reaction_tests {
+    use super::*;
+
+    /// A brain that is standing still and awake at the start of its day.
+    fn calm_brain() -> Brain {
+        for seed in 0..200 {
+            let (brain, _) = new_brain(seed);
+            if brain.activity_id() == "idle" {
+                return brain;
+            }
+        }
+        panic!("no seed starts idle");
+    }
+
+    fn react_kind(e: &Event) -> &str {
+        match &e.directive {
+            Directive::React { kind, .. } => kind,
+            other => panic!("expected a reaction, got {other:?}"),
+        }
+    }
+
+    /// Makes her asleep right now, the way the brain would have after choosing to sleep.
+    fn sleeping_brain() -> Brain {
+        let (sim, acts) = profiles();
+        let sleep = acts
+            .activities
+            .iter()
+            .position(|a| a.kind == ActivityKind::Sleep)
+            .expect("the shipped character can sleep");
+        let (brain, _) = Brain::new(sim.clone(), acts.clone(), 3, floor());
+        let mut snap = brain.snapshot();
+        snap.current = Current {
+            doing: Doing::Activity(sleep),
+            started_ms: 0,
+            ends_ms: HOUR,
+            directive: Directive::Settle {
+                x: 700.0,
+                pose: SettlePose::Sleep,
+            },
+        };
+        Brain::restore(sim, acts, snap).unwrap()
+    }
+
+    #[test]
+    fn repeated_pokes_climb_the_ladder_and_the_top_rung_runs_away() {
+        let mut brain = calm_brain();
+        let kinds: Vec<String> = (1..=3)
+            .map(|i| react_kind(&brain.poke(i * 1_000).expect("reacts")).to_string())
+            .collect();
+        assert_eq!(kinds, ["notice", "huff", "annoyed"]);
+        let e = brain.poke(4_000).expect("runs");
+        assert_eq!(e.activity, "flee");
+        let Directive::GoTo {
+            to_x,
+            speed_px_per_s,
+            ..
+        } = e.directive
+        else {
+            panic!("{e:?}");
+        };
+        assert!(
+            !(0.0..=1800.0).contains(&to_x),
+            "she runs off the screen: {to_x}"
+        );
+        assert_eq!(speed_px_per_s, 260.0);
+        // Arriving, she is hiding like any other time.
+        let events = brain.advance_to(60_000);
+        assert_eq!(events[0].activity, "hidden");
+        assert!(matches!(
+            events[0].directive,
+            Directive::Hide { peeking: false, .. }
+        ));
+        // A poke on her hiding place brings her out, as before.
+        let e = brain.poke(61_000).expect("emerges");
+        assert!(matches!(e.directive, Directive::GoTo { .. }));
+    }
+
+    #[test]
+    fn the_ladder_forgets_after_the_window() {
+        let mut brain = calm_brain();
+        assert_eq!(react_kind(&brain.poke(1_000).unwrap()), "notice");
+        // 30 s later it is a fresh poke, not the second rung.
+        assert_eq!(react_kind(&brain.poke(31_000).unwrap()), "notice");
+    }
+
+    #[test]
+    fn a_reaction_is_a_short_interruption_and_then_she_carries_on() {
+        let mut brain = calm_brain();
+        let e = brain.poke(1_000).unwrap();
+        assert_eq!(e.activity, "react");
+        let Directive::React {
+            start_ms,
+            duration_ms,
+            x,
+            ..
+        } = e.directive
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(start_ms, 1_000);
+        assert_eq!(brain.next_deadline_ms(), 1_000 + duration_ms);
+        assert_eq!(x, brain.position_at(1_000));
+        let events = brain.advance_to(1_000 + duration_ms);
+        assert_eq!(events.len(), 1);
+        assert!(!matches!(events[0].directive, Directive::React { .. }));
+    }
+
+    #[test]
+    fn pokes_change_how_she_feels() {
+        let mut brain = calm_brain();
+        let before = brain.sim_state().emotions["frustration"];
+        for i in 1..=3 {
+            brain.poke(i * 1_000);
+        }
+        assert!(brain.sim_state().emotions["frustration"] > before + 0.3);
+    }
+
+    #[test]
+    fn a_pat_makes_her_happy_and_pleased_stays_in_place() {
+        let mut brain = calm_brain();
+        let before = brain.sim_state().emotions["happiness"];
+        let e = brain.pat(2_000).expect("reacts");
+        assert_eq!(react_kind(&e), "happy");
+        assert!(brain.sim_state().emotions["happiness"] > before);
+        // Patting does not climb the poke ladder.
+        assert_eq!(react_kind(&brain.poke(3_000).unwrap()), "notice");
+    }
+
+    #[test]
+    fn being_poked_or_patted_awake_is_groggy_not_annoyed() {
+        for use_pat in [false, true] {
+            let mut brain = sleeping_brain();
+            assert!(brain.is_asleep());
+            let e = if use_pat {
+                brain.pat(5_000)
+            } else {
+                brain.poke(5_000)
+            }
+            .expect("wakes");
+            assert_eq!(react_kind(&e), "groggy");
+            assert!(!brain.is_asleep());
+        }
+    }
+
+    #[test]
+    fn nothing_happens_to_a_held_or_falling_her() {
+        let mut brain = calm_brain();
+        brain.grab(1_000, 500.0);
+        assert!(brain.poke(1_500).is_none());
+        assert!(brain.pat(1_600).is_none());
+        brain.drop_at(2_000, 500.0, 300.0);
+        assert!(brain.poke(2_100).is_none(), "in the air");
+        assert!(brain.pat(2_100).is_none(), "in the air");
+    }
+
+    #[test]
+    fn the_poke_history_survives_a_save() {
+        let mut brain = calm_brain();
+        brain.poke(1_000);
+        brain.poke(2_000);
+        let snap = brain.snapshot();
+        let json = serde_json::to_string(&snap).unwrap();
+        let (sim, acts) = profiles();
+        let mut restored = Brain::restore(sim, acts, serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(react_kind(&restored.poke(3_000).unwrap()), "annoyed");
+    }
+
+    #[test]
+    fn she_rests_and_sleeps_over_a_day_and_rarely_wanders_while_doing_so() {
+        let (mut brain, first) = new_brain(2);
+        let events: Vec<Event> = first
+            .into_iter()
+            .chain(brain.advance_to(24 * HOUR))
+            .collect();
+        let sleeps = events.iter().filter(|e| e.activity == "sleep").count();
+        let rests = events.iter().filter(|e| e.activity == "rest").count();
+        assert!((2..=12).contains(&sleeps), "{sleeps} sleeps in a day");
+        assert!(rests >= 5, "{rests} rests in a day");
+        for e in events.iter().filter(|e| e.activity == "sleep") {
+            assert!(matches!(
+                e.directive,
+                Directive::Settle {
+                    pose: SettlePose::Sleep,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn sleeping_restores_energy() {
+        let mut brain = sleeping_brain();
+        let before = brain.sim_state().needs["energy"];
+        brain.advance_to(HOUR - 1);
+        assert!(brain.sim_state().needs["energy"] > before);
+    }
+
+    #[test]
+    fn new_directives_have_stable_wire_names() {
+        let d = Directive::Settle {
+            x: 10.0,
+            pose: SettlePose::Sleep,
+        };
+        assert_eq!(
+            serde_json::to_string(&d).unwrap(),
+            r#"{"type":"settle","x":10.0,"pose":"sleep"}"#
+        );
+        let d = Directive::React {
+            x: 10.0,
+            kind: "huff".into(),
+            start_ms: 5,
+            duration_ms: 2000,
+        };
+        assert_eq!(
+            serde_json::to_string(&d).unwrap(),
+            r#"{"type":"react","x":10.0,"kind":"huff","startMs":5,"durationMs":2000}"#
+        );
+    }
+
+    #[test]
+    fn reactions_naming_an_unknown_emotion_are_rejected() {
+        let (sim, _) = profiles();
+        let mut v: serde_json::Value = serde_json::from_str(ACT_JSON).unwrap();
+        v["reactions"]["pat"]["emotions"] = serde_json::json!({"nope": 0.1});
+        let err = ActivitiesProfile::from_json(&v.to_string(), &sim)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nope"), "{err}");
+    }
+
+    #[test]
+    fn a_big_fall_shakes_her_and_a_small_one_does_not() {
+        let fall_and_land = |height: f64| {
+            let mut brain = calm_brain();
+            brain.grab(1_000, 800.0);
+            let fall = brain.drop_at(1_100, 800.0, height);
+            assert_eq!(fall.activity, "falling");
+            brain.advance_to(brain.next_deadline_ms()).remove(0)
+        };
+        assert_eq!(react_kind(&fall_and_land(400.0)), "startled");
+        assert_eq!(react_kind(&fall_and_land(900.0)), "dizzy");
+        let small = fall_and_land(120.0);
+        assert!(
+            !matches!(small.directive, Directive::React { .. }),
+            "{small:?}"
+        );
+    }
+
+    /// She is walking to the edge to hide, as if she had chosen `hideaway` herself.
+    fn retreating_brain(stay_ms: u64) -> Brain {
+        let (sim, acts) = profiles();
+        let index = acts
+            .activities
+            .iter()
+            .position(|a| a.kind == ActivityKind::Hideaway)
+            .expect("the shipped character can hide");
+        let (brain, _) = Brain::new(sim.clone(), acts.clone(), 3, floor());
+        let mut snap = brain.snapshot();
+        let to_x = floor().hidden_x(Side::Right);
+        snap.current = Current {
+            doing: Doing::Retreating {
+                index,
+                side: Side::Right,
+                stay_ms,
+            },
+            started_ms: 0,
+            ends_ms: 10_000,
+            directive: Directive::GoTo {
+                from_x: to_x - 1000.0,
+                to_x,
+                speed_px_per_s: 100.0,
+                start_ms: 0,
+            },
+        };
+        Brain::restore(sim, acts, snap).unwrap()
+    }
+
+    #[test]
+    fn she_hides_by_choice_stays_a_while_and_comes_out_by_herself() {
+        let mut brain = retreating_brain(60_000);
+        assert_eq!(brain.activity_id(), "hideaway");
+        let events = brain.advance_to(10_000);
+        assert_eq!(events[0].activity, "hidden");
+        assert!(matches!(
+            events[0].directive,
+            Directive::Hide {
+                side: Side::Right,
+                peeking: false,
+                ..
+            }
+        ));
+        assert_eq!(brain.next_deadline_ms(), 70_000);
+        assert!(brain.advance_to(69_999).is_empty(), "still in there");
+        let events = brain.advance_to(70_000);
+        assert_eq!(events[0].activity, "wander");
+        let Directive::GoTo { from_x, to_x, .. } = events[0].directive else {
+            panic!("{:?}", events[0]);
+        };
+        assert!(from_x > to_x, "she walks back in from the right edge");
+    }
+
+    #[test]
+    fn peeking_out_does_not_cancel_the_timer() {
+        let mut brain = retreating_brain(60_000);
+        brain.advance_to(10_000);
+        brain.pointer_near(20_000, true).expect("peeks");
+        assert_eq!(brain.next_deadline_ms(), 70_000);
+        brain.pointer_near(30_000, false).expect("hides again");
+        assert_eq!(brain.next_deadline_ms(), 70_000);
+    }
+
+    #[test]
+    fn poking_her_out_of_a_chosen_hiding_place_works_and_clears_the_timer() {
+        let mut brain = retreating_brain(60_000);
+        brain.advance_to(10_000);
+        let e = brain.poke(20_000).expect("comes out");
+        assert!(matches!(e.directive, Directive::GoTo { .. }));
+        assert!(brain.next_deadline_ms() < 60_000);
+    }
+
+    #[test]
+    fn a_walk_to_hide_survives_a_save() {
+        let brain = retreating_brain(60_000);
+        let json = serde_json::to_string(&brain.snapshot()).unwrap();
+        let (sim, acts) = profiles();
+        let mut restored = Brain::restore(sim, acts, serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(restored.advance_to(10_000)[0].activity, "hidden");
+    }
+
+    #[test]
+    fn over_a_day_she_sometimes_hides_and_always_comes_back() {
+        let mut total = 0;
+        for seed in 1..=6 {
+            let (mut brain, first) = new_brain(seed);
+            let events: Vec<Event> = first
+                .into_iter()
+                .chain(brain.advance_to(24 * HOUR))
+                .collect();
+            total += events.iter().filter(|e| e.activity == "hideaway").count();
+            // Never stuck hidden: whenever she hid by choice there is a later event.
+            let last_hidden = events.iter().rposition(|e| e.activity == "hidden");
+            if let Some(i) = last_hidden {
+                assert!(
+                    i + 1 < events.len() || brain.next_deadline_ms() < u64::MAX,
+                    "seed {seed} ended hidden for good"
+                );
+            }
+        }
+        assert!((2..=40).contains(&total), "{total} hideaways over six days");
+    }
+
+    #[test]
+    fn a_landing_reaction_needs_a_fall_size() {
+        let (sim, _) = profiles();
+        let mut v: serde_json::Value = serde_json::from_str(ACT_JSON).unwrap();
+        v["reactions"]["landing"][0]["minFallPx"] = serde_json::Value::Null;
+        let err = ActivitiesProfile::from_json(&v.to_string(), &sim)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("minFallPx"), "{err}");
+    }
+}
+
+// ----- saving her life and coming back after being away -----
+
+mod life_tests {
+    use super::*;
+    use crate::life::{self, Loaded};
+    use std::path::PathBuf;
+
+    /// A fresh empty directory for one test.
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("companion-life-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_saved_life_comes_back_exactly() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("life.json");
+        let (sim, acts) = profiles();
+        let (mut brain, _) = new_brain(9);
+        brain.advance_to(3 * HOUR);
+        brain.poke(3 * HOUR + 10);
+        life::save(&path, &brain, &acts, 1_000).unwrap();
+        let Loaded::Resumed(file) = life::load(&path, &acts) else {
+            panic!("expected a resumed life");
+        };
+        assert_eq!(file.saved_at_unix_ms, 1_000);
+        let mut restored = Brain::restore(sim, acts, file.brain).unwrap();
+        assert_eq!(restored.snapshot(), brain.snapshot());
+        assert_eq!(
+            restored.advance_to(10 * HOUR),
+            brain.advance_to(10 * HOUR),
+            "she lives on identically"
+        );
+    }
+
+    #[test]
+    fn no_file_means_a_first_life() {
+        let (_, acts) = profiles();
+        let dir = temp_dir("missing");
+        assert!(matches!(
+            life::load(&dir.join("life.json"), &acts),
+            Loaded::Fresh
+        ));
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_not_deleted() {
+        let (_, acts) = profiles();
+        let dir = temp_dir("damaged");
+        let path = dir.join("life.json");
+        std::fs::write(&path, "{ this is not json").unwrap();
+        let Loaded::Discarded { moved_to, .. } = life::load(&path, &acts) else {
+            panic!("expected discarded");
+        };
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(moved_to).unwrap(),
+            "{ this is not json"
+        );
+        assert!(matches!(life::load(&path, &acts), Loaded::Fresh));
+    }
+
+    #[test]
+    fn a_life_made_for_different_activities_is_set_aside() {
+        let (_, acts) = profiles();
+        let (brain, _) = new_brain(1);
+        let dir = temp_dir("changed");
+        let path = dir.join("life.json");
+        life::save(&path, &brain, &acts, 5).unwrap();
+        let mut changed = acts.clone();
+        changed.activities[0].id = "something-else".into();
+        let Loaded::Discarded { reason, .. } = life::load(&path, &changed) else {
+            panic!("expected discarded");
+        };
+        assert!(reason.contains("changed"), "{reason}");
+    }
+
+    #[test]
+    fn saving_leaves_no_temporary_file_and_replaces_the_old_one() {
+        let (_, acts) = profiles();
+        let (mut brain, _) = new_brain(1);
+        let dir = temp_dir("replace");
+        let path = dir.join("nested").join("life.json");
+        life::save(&path, &brain, &acts, 1).unwrap();
+        brain.advance_to(HOUR);
+        life::save(&path, &brain, &acts, 2).unwrap();
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["life.json"]);
+        let Loaded::Resumed(file) = life::load(&path, &acts) else {
+            panic!();
+        };
+        assert_eq!(file.saved_at_unix_ms, 2);
+    }
+
+    #[test]
+    fn time_away_is_never_negative_and_is_capped() {
+        assert_eq!(life::away_ms(1_000, 6_000), 5_000);
+        assert_eq!(life::away_ms(6_000, 1_000), 0);
+        assert_eq!(life::away_ms(0, u64::MAX), life::MAX_AWAY_MS);
+    }
+
+    #[test]
+    fn coming_back_after_a_day_her_needs_have_moved_and_she_decides_afresh() {
+        let (mut brain, _) = new_brain(2);
+        brain.advance_to(HOUR);
+        let before = brain.sim_state().clone();
+        let event = brain.resume_after_absence(24 * HOUR);
+        assert_eq!(brain.now_ms(), before.now_ms + 24 * HOUR);
+        assert_eq!(event.at_ms, brain.now_ms());
+        let after = brain.sim_state();
+        assert!(
+            after.needs["social_desire"] > before.needs["social_desire"],
+            "she missed company"
+        );
+        assert!(
+            after.needs["energy"] < before.needs["energy"],
+            "away still tires her a little"
+        );
+        assert!(brain.next_deadline_ms() > brain.now_ms());
+    }
+
+    #[test]
+    fn whatever_she_was_doing_when_closed_is_over_when_she_comes_back() {
+        // Closed while someone was holding her, at a spot the new floor does not have.
+        let (mut brain, _) = new_brain(2);
+        brain.grab(1_000, 1_700.0);
+        assert!(brain.is_held());
+        let event = brain.resume_after_absence(HOUR);
+        assert!(!brain.is_held());
+        let x = brain.position_at(brain.now_ms());
+        assert!((floor().min_x..=floor().max_x).contains(&x), "{x}");
+        assert!(
+            !matches!(
+                event.directive,
+                Directive::Held { .. } | Directive::Fall { .. }
+            ),
+            "{event:?}"
+        );
+    }
+
+    #[test]
+    fn resuming_keeps_her_going_deterministically() {
+        let run = || {
+            let (mut brain, _) = new_brain(2);
+            brain.advance_to(HOUR);
+            brain.resume_after_absence(5 * HOUR);
+            brain.advance_to(9 * HOUR)
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn a_save_that_points_at_a_missing_hideaway_is_refused() {
+        let (sim, acts) = profiles();
+        let mut snap = new_brain(1).0.snapshot();
+        snap.set_doing_for_test(Doing::Retreating {
+            index: 999,
+            side: Side::Left,
+            stay_ms: 1,
+        });
+        assert!(Brain::restore(sim, acts, snap).is_err());
+    }
+}
+
+mod wake_tests {
+    use super::*;
+
+    /// Standing idle for ten hours with energy just above the "low" line (0.25), losing 0.06 an hour.
+    fn tired_brain(wake_on: bool) -> Brain {
+        let (sim, mut acts) = profiles();
+        if !wake_on {
+            acts.wake_on.clear();
+        }
+        let idle = acts
+            .activities
+            .iter()
+            .position(|a| a.kind == ActivityKind::Idle)
+            .unwrap();
+        let (brain, _) = Brain::new(sim.clone(), acts.clone(), 4, floor());
+        let mut snap = brain.snapshot();
+        snap.sim.needs.insert("energy".into(), 0.26);
+        snap.current = Current {
+            doing: Doing::Activity(idle),
+            started_ms: 0,
+            ends_ms: 10 * HOUR,
+            directive: Directive::Stand { x: 700.0 },
+        };
+        Brain::restore(sim, acts, snap).unwrap()
+    }
+
+    #[test]
+    fn running_low_on_energy_ends_the_activity_at_that_moment() {
+        let mut brain = tired_brain(true);
+        let events = brain.advance_to(HOUR);
+        assert!(!events.is_empty(), "she decided again");
+        // 0.26 down to 0.25 at 0.06 an hour is 10 minutes.
+        let at = events[0].at_ms;
+        assert!((at as i64 - 600_000).abs() < 2_000, "woke at {at} ms");
+    }
+
+    #[test]
+    fn without_wake_thresholds_she_carries_on_until_the_activity_ends() {
+        let mut brain = tired_brain(false);
+        assert!(brain.advance_to(HOUR).is_empty());
+    }
+
+    #[test]
+    fn being_exhausted_sends_her_to_sleep() {
+        let mut slept = 0;
+        for seed in 1..=8 {
+            let (sim, acts) = profiles();
+            let (brain, _) = Brain::new(sim.clone(), acts.clone(), seed, floor());
+            let mut snap = brain.snapshot();
+            snap.sim.needs.insert("energy".into(), 0.08);
+            let mut brain = Brain::restore(sim, acts, snap).unwrap();
+            let events = brain.advance_to(2 * HOUR);
+            if events.iter().any(|e| e.activity == "sleep") {
+                slept += 1;
+            }
+        }
+        assert!(slept >= 7, "only {slept} of 8 went to bed when exhausted");
+    }
+
+    #[test]
+    fn unknown_wake_thresholds_are_rejected() {
+        let (sim, _) = profiles();
+        for bad in [
+            "energy.nope:down",
+            "nothing.low:down",
+            "energy.low",
+            "energy.low:sideways",
+        ] {
+            let mut v: serde_json::Value = serde_json::from_str(ACT_JSON).unwrap();
+            v["wakeOn"] = serde_json::json!([bad]);
+            let err = ActivitiesProfile::from_json(&v.to_string(), &sim)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("wakeOn"), "{bad}: {err}");
+        }
     }
 }

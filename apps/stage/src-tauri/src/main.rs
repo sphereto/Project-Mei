@@ -501,7 +501,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building the Stage");
 
-    app.run(|_app, event| {
+    app.run(|app, event| {
+        // Quitting for real: save her life first.
+        if let RunEvent::Exit = event {
+            app.state::<engine::EngineHandle>().shutdown();
+            return;
+        }
         // Closing the last window would normally end the program. She should keep living, so that is refused;
         // only an explicit quit (code is Some) goes through.
         if let RunEvent::ExitRequested {

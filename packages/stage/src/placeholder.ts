@@ -114,21 +114,31 @@ export class PlaceholderCharacter implements Character {
       pupil.position.x = THREE.MathUtils.clamp(input.gaze.yaw * 0.012, -0.012, 0.012);
       pupil.position.y = THREE.MathUtils.clamp(-input.gaze.pitch * 0.012, -0.012, 0.012);
     }
-    // Blink by flattening the eyes.
-    for (const eye of this.eyes) eye.scale.y = Math.max(0.08, 1 - input.blink);
     // Walking: legs and arms swing in opposition, and the body bobs twice per cycle (once per step).
     const swing = input.walk.blend;
     const sine = Math.sin(input.walk.phase);
     // Sitting on an edge: the legs hang down and kick lazily, out of step with each other.
     const sit = input.sit;
+    const floorSit = input.floorSit;
+    const upright = Math.max(0, 1 - sit - floorSit);
     const kick = Math.sin(input.time * 2) * 0.12;
-    this.legs[0]!.rotation.x = sine * 0.55 * swing * (1 - sit) + (-0.2 + kick) * sit;
-    this.legs[1]!.rotation.x = -sine * 0.55 * swing * (1 - sit) + (-0.2 - kick) * sit;
+    // On the floor the legs stick straight out in front (a negative turn swings a hanging leg forward).
+    this.legs[0]!.rotation.x = sine * 0.55 * swing * upright + (-0.2 + kick) * sit - 1.45 * floorSit;
+    this.legs[1]!.rotation.x = -sine * 0.55 * swing * upright + (-0.2 - kick) * sit - 1.45 * floorSit;
     this.arms[0]!.rotation.x = -sine * 0.4 * swing;
     this.arms[1]!.rotation.x = sine * 0.4 * swing;
-    this.walkBob = Math.abs(Math.cos(input.walk.phase)) * 0.025 * swing * (1 - sit);
+    this.walkBob = Math.abs(Math.cos(input.walk.phase)) * 0.025 * swing * upright;
     this.torso.position.y = 0.98 + this.walkBob;
     this.head.position.y = 1.36 + this.walkBob;
+    // Asleep she folds forward from the waist; the reaction head movement is added on top of the gaze.
+    this.torso.rotation.x = 0.3 * input.slump;
+    this.head.rotation.x += input.emote.headPitch + 0.5 * input.slump;
+    this.head.rotation.y += input.emote.headYaw;
+    // Faces: happy squints, surprise and anger widen the eyes a little.
+    const { expression, weight } = input.emote;
+    const squint = expression === "happy" ? 0.5 * weight : 0;
+    const widen = expression === "surprised" || expression === "angry" ? 0.25 * weight : 0;
+    for (const eye of this.eyes) eye.scale.y = Math.max(0.08, (1 - input.blink) * (1 - squint + widen));
     // Breathing swells the torso a little.
     this.torso.scale.set(1 + input.breath * 0.012, 1 + input.breath * 0.01, 1 + input.breath * 0.02);
   }

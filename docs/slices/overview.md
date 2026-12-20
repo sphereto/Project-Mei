@@ -34,7 +34,8 @@ checklist in `slice-01-she-appears.md`). Slice 2 increment 2a (simulation core) 
 Slice 3a increment 1 (the brain drives her walking; closing the Stage does not stop her) is built; see
 `slice-03a-driven-by-the-brain.md`. Slice 3b increment 1 (drag, fall, hide at the edge, peek) is built; see
 `slice-03b-she-can-be-moved.md`. Slice 3c increment 1 (sit on window title bars) is built; see
-`slice-03c-she-perches.md`.
+`slice-03c-she-perches.md`. Slice 3d increments 1 and 2 (poke ladder, pats, rest and sleep, landing reactions, hiding by choice) are built; see
+`slice-03d-she-reacts.md`.
 The permission broker's first version arrives in Slice 6, before any sensing beyond her own windows and cursor.
 
 | Slice | Name | Size | Demo |

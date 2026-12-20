@@ -3,6 +3,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from "@pixiv/three-vrm";
 import type { BodySegment, Character, CharacterInput } from "./character";
 import { TARGET_HEIGHT_M } from "./character";
+import { EXPRESSIONS } from "./reactions";
 
 /** Pairs of humanoid bones that form the hit-map capsules, with a radius in meters at the model's natural scale. */
 const BODY_PAIRS: Array<[VRMHumanBoneName, VRMHumanBoneName, number]> = [
@@ -30,6 +31,12 @@ const HIP_BOB = 0.012;
 const SIT_THIGH = 1.45;
 const SIT_KNEE = 1.4;
 const SIT_KICK = 0.15;
+/** Sitting on the floor: thighs forward, knees a little bent. */
+const FLOOR_THIGH = 1.45;
+const FLOOR_KNEE = 0.35;
+/** Asleep: the spine and head fold forward (radians). */
+const SLUMP_SPINE = 0.3;
+const SLUMP_HEAD = 0.5;
 const MAX_PHYSICS_STEP_S = 1 / 30;
 const MAX_PHYSICS_ELAPSED_S = 0.1;
 
@@ -92,8 +99,15 @@ export class VrmCharacter implements Character {
     // Head and neck share the turn; the model's own look-at handles the eyes.
     const head = humanoid.getNormalizedBoneNode("head");
     const neck = humanoid.getNormalizedBoneNode("neck");
-    if (head) head.rotation.set(input.gaze.pitch * 0.35, input.gaze.yaw * 0.35, 0);
-    if (neck) neck.rotation.set(input.gaze.pitch * 0.15, input.gaze.yaw * 0.15, 0);
+    const { emote, slump } = input;
+    if (head) {
+      head.rotation.set(
+        input.gaze.pitch * 0.35 + emote.headPitch * 0.7 + SLUMP_HEAD * slump,
+        input.gaze.yaw * 0.35 + emote.headYaw * 0.7,
+        0,
+      );
+    }
+    if (neck) neck.rotation.set(input.gaze.pitch * 0.15 + emote.headPitch * 0.3, input.gaze.yaw * 0.15 + emote.headYaw * 0.3, 0);
 
     // Rest pose: arms down at the sides instead of the T-pose the file is saved in (animations replace this).
     const leftArm = humanoid.getNormalizedBoneNode("leftUpperArm");
@@ -101,15 +115,18 @@ export class VrmCharacter implements Character {
     if (leftArm) leftArm.rotation.z = -ARM_DROP;
     if (rightArm) rightArm.rotation.z = ARM_DROP;
 
-    this.applyWalk(input.walk.blend, input.walk.phase, input.sit, input.time);
+    this.applyWalk(input.walk.blend, input.walk.phase, input.sit, input.floorSit, input.time);
 
-    // Breathing: a slight chest lift.
-    const chest = humanoid.getNormalizedBoneNode("chest") ?? humanoid.getNormalizedBoneNode("spine");
-    if (chest) chest.rotation.x = -input.breath * 0.015;
+    // Breathing: a slight chest lift. Asleep, the whole spine folds forward as well.
+    const spine = humanoid.getNormalizedBoneNode("spine");
+    if (spine) spine.rotation.x = SLUMP_SPINE * slump;
+    const chest = humanoid.getNormalizedBoneNode("chest") ?? spine;
+    if (chest) chest.rotation.x = -input.breath * 0.015 + (chest === spine ? SLUMP_SPINE * slump : 0);
 
     this.lookAtTarget.position.copy(input.lookTarget);
     this.root.worldToLocal(this.lookAtTarget.position);
     expressionManager?.setValue("blink", input.blink);
+    for (const name of EXPRESSIONS) expressionManager?.setValue(name, name === emote.expression ? emote.weight : 0);
 
     // Advance physics in small steps. One long step (a slow render tier, a stalled frame) makes spring bones
     // overshoot wildly, and a huge one can fling the hair.
@@ -125,7 +142,7 @@ export class VrmCharacter implements Character {
    *
    * Rotation sign: on a bone that hangs down, a negative rotation about x swings it forward (toward the viewer).
    */
-  private applyWalk(blend: number, phase: number, sit: number, time: number): void {
+  private applyWalk(blend: number, phase: number, sit: number, floorSit: number, time: number): void {
     const bone = (name: VRMHumanBoneName) => this.vrm.humanoid.getNormalizedBoneNode(name);
     const sides = [
       { thigh: bone("leftUpperLeg"), knee: bone("leftLowerLeg"), upperArm: bone("leftUpperArm"), offset: 0 },
@@ -134,12 +151,13 @@ export class VrmCharacter implements Character {
     for (const [i, side] of sides.entries()) {
       const angle = phase + side.offset;
       const swing = Math.sin(angle);
-      const standing = 1 - sit;
+      const standing = Math.max(0, 1 - sit - floorSit);
       const kick = Math.sin(time * 1.8 + side.offset) * SIT_KICK;
-      if (side.thigh) side.thigh.rotation.x = -swing * LEG_SWING * blend * standing - SIT_THIGH * sit;
+      if (side.thigh) side.thigh.rotation.x = -swing * LEG_SWING * blend * standing - SIT_THIGH * sit - FLOOR_THIGH * floorSit;
       // The knee bends while the leg swings forward (the foot is lifted), and stays straight otherwise.
       if (side.knee) {
-        side.knee.rotation.x = Math.max(0, Math.cos(angle)) * KNEE_BEND * blend * standing + (SIT_KNEE + kick) * sit;
+        side.knee.rotation.x =
+          Math.max(0, Math.cos(angle)) * KNEE_BEND * blend * standing + (SIT_KNEE + kick) * sit + FLOOR_KNEE * floorSit;
       }
       // Arms swing against the leg on the same side. `upperArm` rotation.z (the arm drop) is set elsewhere.
       if (side.upperArm) {
@@ -148,7 +166,7 @@ export class VrmCharacter implements Character {
     }
     const hips = bone("hips");
     if (hips && this.hipsRestY !== null) {
-      hips.position.y = this.hipsRestY - Math.abs(Math.cos(phase)) * HIP_BOB * blend * (1 - sit);
+      hips.position.y = this.hipsRestY - Math.abs(Math.cos(phase)) * HIP_BOB * blend * Math.max(0, 1 - sit - floorSit);
     }
   }
 

@@ -4,6 +4,8 @@ import { capsulesFromSegments, shapesChanged, type Shape } from "./hitmap";
 import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
 import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Perch, type Pose } from "./locomotion";
+import { PatDetector } from "./pat";
+import { NEUTRAL, emoteFor } from "./reactions";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
 /**
@@ -31,6 +33,8 @@ const DRAG_THRESHOLD_PX = 6;
 const FLOOR_MARGIN_PX = 48;
 /** Distance from her at which the pointer counts as "near" for render tiers. */
 const NEAR_PX = 450;
+/** The pointer counts as "on her head" inside this distance from the head bone, for patting. */
+const PAT_RADIUS_PX = 60;
 /** How often the hit-map may be republished (milliseconds). */
 const HIT_PUBLISH_MS = 33;
 
@@ -83,6 +87,10 @@ export class Stage {
   /** Window edges as last reported, and the smoothed 0..1 "sitting" amount. */
   private surfaces: Perch[] = [];
   private readonly sit = new Smoothed();
+  /** Sitting on the floor to rest, and the extra fold-forward of sleeping (both eased 0..1). */
+  private readonly floorSit = new Smoothed();
+  private readonly slump = new Smoothed();
+  private readonly pats = new PatDetector();
 
   private character: Character | null = null;
   private width = 1;
@@ -364,12 +372,19 @@ export class Stage {
     let dangling = false;
     // Sitting is eased in and out, so she settles onto the edge rather than snapping down to it.
     const sit = this.sit.step(placed?.perched ? 1 : 0, dt, 10);
+    // Resting on the floor (sitting or asleep) and reactions come from the engine's pose, but not while the user
+    // holds her: then she just dangles.
+    const settled = !this.drag?.active && pose?.mode === "free" ? pose.settle : null;
+    const floorSit = this.floorSit.step(settled ? 1 : 0, dt, 6);
+    const slump = this.slump.step(settled === "sleep" ? 1 : 0, dt, 3);
+    const emote = !this.drag?.active && pose?.react ? emoteFor(pose.react.kind, pose.react.elapsedMs, pose.react.durationMs) : NEUTRAL;
     if (placed) {
       const meters = placed.x / PX_PER_METER;
       if (this.lastX !== null) this.walkDistanceM += Math.abs(placed.x - this.lastX) / PX_PER_METER;
       this.lastX = placed.x;
       character.root.position.x = meters;
-      character.root.position.y = (this.floorMargin + placed.y) / PX_PER_METER - character.seatOffsetM * sit;
+      character.root.position.y =
+        (this.floorMargin + placed.y) / PX_PER_METER - character.seatOffsetM * Math.max(sit, floorSit) + emote.bob;
       walking = placed.walking;
       direction = placed.direction;
       dangling = placed.held;
@@ -388,6 +403,12 @@ export class Stage {
     const fps = PRESETS[this.options.quality].fps[this.tier];
     if (fps === 0) return; // suspended: stop drawing; the visibility event restarts the loop
 
+    // Patting: the pointer rubbing over her head. Only while she is on her feet or sitting, and nobody holds her.
+    const pattable = this.placed && !this.drag && (pose?.mode === "free" || pose?.mode === "perched");
+    if (this.pats.update(now, this.cursor, distance < PAT_RADIUS_PX, pattable)) {
+      this.options.host.bodyEvent({ type: "pat" });
+    }
+
     const target = gazeToward(head, this.cursor);
     // The body has turned; the head only needs to cover what is left of the way to the pointer.
     target.yaw = THREE.MathUtils.clamp(target.yaw - yaw, -1.2, 1.2);
@@ -399,13 +420,17 @@ export class Stage {
     character.update({
       dt,
       time,
-      gaze: { yaw: this.yaw.step(target.yaw, dt, 9), pitch: this.pitch.step(target.pitch, dt, 9) },
-      blink: this.blink.update(dt),
+      // Asleep she stops following the pointer, and her eyes are shut.
+      gaze: { yaw: this.yaw.step(target.yaw, dt, 9) * (1 - slump), pitch: this.pitch.step(target.pitch, dt, 9) * (1 - slump) },
+      blink: Math.max(this.blink.update(dt), slump),
       breath: breathing(time),
       lookTarget: this.lookTarget,
       // Held, she dangles: the legs sway slowly instead of walking.
       walk: dangling ? { blend: 0.3, phase: time * 4 } : { blend, phase: walkPhase(this.walkDistanceM) },
       sit,
+      floorSit,
+      slump,
+      emote,
     });
 
     this.renderer.render(this.scene, this.camera);

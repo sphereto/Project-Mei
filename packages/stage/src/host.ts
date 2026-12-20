@@ -143,6 +143,7 @@ function createBrowserHost(): Host {
       return response.ok ? response.arrayBuffer() : null;
     },
     // A browser tab has no engine. `?walk=1` plays a back-and-forth walk so the animation can be looked at;
+    // `?demo=rest|sleep|react-<kind>` shows her resting or reacting (the reaction is frozen part-way through);
     // `?demo=hide|peek` (left edge) or `?demo=hideRight|peekRight` shows her hiding; without any of these she just
     // stands at the right-hand end of the floor.
     async engineAttach(floor) {
@@ -151,6 +152,11 @@ function createBrowserHost(): Host {
       let directive: Directive = { type: "stand", x: floor.maxX };
       if (params.get("walk") === "1") {
         directive = { type: "goTo", fromX: floor.minX, toX: floor.maxX, speedPxPerS: 100, startMs };
+      } else if (demo === "rest" || demo === "sleep") {
+        directive = { type: "settle", x: floor.maxX, pose: demo === "rest" ? "sit" : "sleep" };
+      } else if (demo?.startsWith("react-")) {
+        // Plays one reaction on a loop's worth of time: a long duration, started at engine time zero.
+        directive = { type: "react", x: floor.maxX, kind: demo.slice(6), startMs: 0, durationMs: 1_000_000 };
       } else if (demo === "perch") {
         directive = { type: "perch", windowId: demoPerch.id, relX: 300, x: demoPerch.left + 300, y: demoPerch.y };
       } else if (demo) {

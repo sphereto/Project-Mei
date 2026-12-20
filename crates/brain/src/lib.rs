@@ -9,6 +9,7 @@
 //! Positions are in Stage pixels (the CSS pixels of the Stage window) along the floor, measured from the left edge. The Stage
 //! tells the brain how wide the floor is; the brain tells the Stage where to walk.
 
+pub mod life;
 mod profile;
 mod rng;
 pub mod surfaces;
@@ -16,7 +17,8 @@ pub mod surfaces;
 mod tests;
 
 pub use profile::{
-    ActivitiesProfile, ActivityDef, ActivityKind, ForcedStates, ProfileError, StateDef,
+    ActivitiesProfile, ActivityDef, ActivityKind, ForcedStates, ProfileError, ReactionDef,
+    Reactions, StateDef,
 };
 pub use rng::Rng;
 pub use surfaces::{Perch, WindowRect};
@@ -78,6 +80,13 @@ impl Floor {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum SettlePose {
+    Sit,
+    Sleep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Side {
     Left,
     Right,
@@ -112,6 +121,18 @@ pub enum Directive {
         to_y: f64,
         gravity_px_per_s2: f64,
         start_ms: u64,
+    },
+    /// Sitting on the floor in place: awake (`sit`) or asleep (`sleep`).
+    #[serde(rename_all = "camelCase")]
+    Settle { x: f64, pose: SettlePose },
+    /// Reacting to being touched. She stands where she is; the Stage plays the named reaction (an expression and
+    /// some body language) over `duration_ms` from `start_ms`.
+    #[serde(rename_all = "camelCase")]
+    React {
+        x: f64,
+        kind: String,
+        start_ms: u64,
+        duration_ms: u64,
     },
     /// Sitting on a window's top edge. The Stage keeps her on the window as it moves (x is the window's left edge
     /// plus `rel_x`, height is the edge's height); `x` and `y` are where she was when last heard about.
@@ -161,6 +182,16 @@ enum Doing {
     Falling,
     Hidden,
     Perched,
+    /// Reacting to a poke or a pat.
+    Reacting,
+    /// Running to a screen edge to hide.
+    Fleeing(Side),
+    /// Walking to a screen edge by her own choice (activity `index`) to hide there for `stay_ms`.
+    Retreating {
+        index: usize,
+        side: Side,
+        stay_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +210,15 @@ pub struct BrainSnapshot {
     pub floor: Floor,
     current: Current,
     previous: Option<usize>,
+    #[serde(default)]
+    recent_pokes: Vec<u64>,
+}
+
+impl BrainSnapshot {
+    #[cfg(test)]
+    fn set_doing_for_test(&mut self, doing: Doing) {
+        self.current.doing = doing;
+    }
 }
 
 pub struct Brain {
@@ -191,6 +231,8 @@ pub struct Brain {
     previous: Option<usize>,
     /// Window edges she can sit on, as last reported by the Stage. Not saved: the host reports them again.
     perches: Vec<Perch>,
+    /// When she was recently poked (engine ms), for the escalating ladder.
+    recent_pokes: Vec<u64>,
 }
 
 impl Brain {
@@ -217,6 +259,7 @@ impl Brain {
             current: placeholder,
             previous: None,
             perches: Vec::new(),
+            recent_pokes: Vec::new(),
         };
         let first = brain.choose_next(0, start_x);
         (brain, vec![first])
@@ -228,7 +271,12 @@ impl Brain {
         activities: ActivitiesProfile,
         snapshot: BrainSnapshot,
     ) -> Result<Brain, String> {
-        let bad_current = matches!(snapshot.current.doing, Doing::Activity(i) if i >= activities.activities.len());
+        let bad_current = match snapshot.current.doing {
+            Doing::Activity(i) | Doing::Retreating { index: i, .. } => {
+                i >= activities.activities.len()
+            }
+            _ => false,
+        };
         if bad_current
             || snapshot
                 .previous
@@ -245,7 +293,30 @@ impl Brain {
             current: snapshot.current,
             previous: snapshot.previous,
             perches: Vec::new(),
+            recent_pokes: snapshot.recent_pokes,
         })
+    }
+
+    /// The program was not running for `away_ms`. Her needs and moods move on as the profile's `away` state says,
+    /// then she makes a fresh decision where she was left (kept inside the floor): whatever she was in the middle
+    /// of (being held, falling, hiding, sitting on a window that may be gone) is over.
+    pub fn resume_after_absence(&mut self, away_ms: u64) -> Event {
+        let before = self.now_ms();
+        let x = self
+            .position_at(before)
+            .clamp(self.floor.min_x, self.floor.max_x);
+        let contexts: Vec<&str> = self
+            .activities
+            .states
+            .away
+            .contexts
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let _ = self.sim.advance(&contexts, away_ms);
+        self.perches.clear();
+        let now = self.now_ms();
+        self.choose_next(now, x)
     }
 
     pub fn snapshot(&self) -> BrainSnapshot {
@@ -255,6 +326,7 @@ impl Brain {
             floor: self.floor,
             current: self.current.clone(),
             previous: self.previous,
+            recent_pokes: self.recent_pokes.clone(),
         }
     }
 
@@ -277,6 +349,9 @@ impl Brain {
             Doing::Falling => "falling",
             Doing::Hidden => "hidden",
             Doing::Perched => "perched",
+            Doing::Reacting => "react",
+            Doing::Fleeing(_) => "flee",
+            Doing::Retreating { index, .. } => &self.activities.activities[index].id,
         }
     }
 
@@ -299,7 +374,11 @@ impl Brain {
                 speed_px_per_s,
                 start_ms,
             } => walk_position(*from_x, *to_x, *speed_px_per_s, *start_ms, at_ms),
-            Directive::Held { x } | Directive::Fall { x, .. } | Directive::Perch { x, .. } => *x,
+            Directive::Held { x }
+            | Directive::Fall { x, .. }
+            | Directive::Perch { x, .. }
+            | Directive::Settle { x, .. }
+            | Directive::React { x, .. } => *x,
             Directive::Hide {
                 hidden_x,
                 peek_x,
@@ -329,21 +408,48 @@ impl Brain {
     pub fn advance_to(&mut self, target_ms: u64) -> Vec<Event> {
         let mut events = Vec::new();
         while self.now_ms() < target_ms {
-            let step_to = self.current.ends_ms.min(target_ms);
+            let mut step_to = self.current.ends_ms.min(target_ms);
+            // A need crossing one of her wake thresholds (running low on energy, getting very bored) cuts an
+            // ordinary activity short: she decides again at that moment.
+            let mut woken = false;
+            if matches!(self.current.doing, Doing::Activity(_))
+                && let Some(at_ms) = self.first_wake_crossing(step_to)
+            {
+                step_to = at_ms;
+                woken = true;
+            }
             self.run_sim_until(step_to);
-            if step_to == self.current.ends_ms {
+            if woken {
+                let x = self.position_at(step_to);
+                events.push(self.choose_next(step_to, x));
+            } else if step_to == self.current.ends_ms {
                 let x = self.position_at(step_to);
                 match self.current.doing {
-                    Doing::Activity(_) => events.push(self.choose_next(step_to, x)),
-                    Doing::Falling => {
-                        let to_y = match self.current.directive {
-                            Directive::Fall { to_y, .. } => to_y,
-                            _ => 0.0,
-                        };
-                        events.push(self.land(step_to, x, to_y));
+                    Doing::Activity(_) | Doing::Reacting => {
+                        events.push(self.choose_next(step_to, x))
                     }
-                    // Being held, hidden or perched has no end time (ends_ms is the far future), so this
-                    // cannot be reached.
+                    Doing::Fleeing(side) => events.push(self.hide(step_to, side, false)),
+                    Doing::Retreating { side, stay_ms, .. } => {
+                        events.push(self.hide_for(step_to, side, stay_ms))
+                    }
+                    Doing::Falling => {
+                        let (from_y, to_y) = match self.current.directive {
+                            Directive::Fall { from_y, to_y, .. } => (from_y, to_y),
+                            _ => (0.0, 0.0),
+                        };
+                        let landed = self.land(step_to, x, to_y);
+                        events.push(self.after_landing(step_to, from_y - to_y, landed));
+                    }
+                    // A timed hiding place (her own choice) ends by itself: she comes back out.
+                    Doing::Hidden if self.current.ends_ms != u64::MAX => {
+                        let side = match self.current.directive {
+                            Directive::Hide { side, .. } => side,
+                            _ => Side::Left,
+                        };
+                        events.push(self.emerge(step_to, side, x));
+                    }
+                    // Being held, perched or hidden for good has no end time (ends_ms is the far future), so
+                    // this cannot be reached.
                     Doing::Held | Doing::Hidden | Doing::Perched => break,
                 }
             }
@@ -445,20 +551,100 @@ impl Brain {
         )
     }
 
-    /// A press on her that was not a drag. Only means something while she is hiding: she comes out.
+    /// A press on her that was not a drag. If she is hiding she comes out. Otherwise she reacts, and a run of pokes
+    /// escalates up the ladder in `reactions.poke`.
     pub fn poke(&mut self, now_ms: u64) -> Option<Event> {
         self.advance_to(now_ms);
-        let Directive::Hide {
-            side,
-            hidden_x,
-            peek_x,
-            peeking,
-        } = self.current.directive
-        else {
+        match self.current.directive {
+            Directive::Hide {
+                side,
+                hidden_x,
+                peek_x,
+                peeking,
+            } => {
+                let from_x = if peeking { peek_x } else { hidden_x };
+                Some(self.emerge(now_ms, side, from_x))
+            }
+            // In the user's hand, in the air, or already running away: a poke changes nothing.
+            Directive::Held { .. } | Directive::Fall { .. } => None,
+            _ if matches!(self.current.doing, Doing::Fleeing(_)) => None,
+            _ => {
+                let window_ms = (self.activities.reactions.poke_window_seconds * 1000.0) as u64;
+                self.recent_pokes
+                    .retain(|t| now_ms.saturating_sub(*t) <= window_ms);
+                self.recent_pokes.push(now_ms);
+                let ladder = &self.activities.reactions.poke;
+                let rung = if self.is_asleep() {
+                    self.activities.reactions.wake.clone()
+                } else {
+                    ladder
+                        .get(self.recent_pokes.len().min(ladder.len()).wrapping_sub(1))
+                        .cloned()
+                };
+                rung.and_then(|def| self.react(now_ms, &def))
+            }
+        }
+    }
+
+    /// The user stroked her head. A pleased reaction, or a groggy one if she was asleep.
+    pub fn pat(&mut self, now_ms: u64) -> Option<Event> {
+        self.advance_to(now_ms);
+        match self.current.directive {
+            Directive::Hide { .. } | Directive::Held { .. } | Directive::Fall { .. } => None,
+            _ if matches!(self.current.doing, Doing::Fleeing(_)) => None,
+            _ => {
+                let def = if self.is_asleep() {
+                    self.activities.reactions.wake.clone()
+                } else {
+                    self.activities.reactions.pat.clone()
+                };
+                def.and_then(|def| self.react(now_ms, &def))
+            }
+        }
+    }
+
+    fn is_asleep(&self) -> bool {
+        matches!(self.current.doing, Doing::Activity(i) if self.activities.activities[i].kind == ActivityKind::Sleep)
+    }
+
+    /// Carries out one rung of a reaction: the emotions change, and she either stays and reacts or runs for the
+    /// edge. While she sits on a window only the emotions change (she does not get up).
+    fn react(&mut self, now_ms: u64, def: &ReactionDef) -> Option<Event> {
+        for (emotion, delta) in &def.emotions {
+            // Names were checked against the simulation profile when the profile was loaded.
+            let _ = self.sim.nudge_emotion(emotion, *delta);
+        }
+        if matches!(self.current.doing, Doing::Perched) {
             return None;
+        }
+        if def.flee {
+            return Some(self.flee(now_ms));
+        }
+        let x = self.position_at(now_ms);
+        let duration_ms = (def.seconds * 1000.0).round().max(1.0) as u64;
+        let directive = Directive::React {
+            x,
+            kind: def.kind.clone(),
+            start_ms: now_ms,
+            duration_ms,
         };
-        let from_x = if peeking { peek_x } else { hidden_x };
-        Some(self.emerge(now_ms, side, from_x))
+        Some(self.set_current(Doing::Reacting, now_ms, now_ms + duration_ms, directive))
+    }
+
+    /// Runs to the nearer end of the floor and out of sight; arriving there she is hiding.
+    fn flee(&mut self, now_ms: u64) -> Event {
+        let x = self.position_at(now_ms);
+        let side = self.nearer_side(x);
+        let to_x = self.floor.hidden_x(side);
+        let speed = self.activities.reactions.flee_speed_px_per_second;
+        let millis = ((to_x - x).abs() / speed * 1000.0).ceil().max(1.0) as u64;
+        let directive = Directive::GoTo {
+            from_x: x,
+            to_x,
+            speed_px_per_s: speed,
+            start_ms: now_ms,
+        };
+        self.set_current(Doing::Fleeing(side), now_ms, now_ms + millis, directive)
     }
 
     /// The pointer came near (or went away from) her hiding place.
@@ -466,7 +652,11 @@ impl Brain {
         self.advance_to(now_ms);
         match self.current.directive {
             Directive::Hide { side, peeking, .. } if peeking != near => {
-                Some(self.hide(now_ms, side, near))
+                // Peeking out does not cancel a timed hiding place.
+                let ends_ms = self.current.ends_ms;
+                let event = self.hide(now_ms, side, near);
+                self.current.ends_ms = ends_ms;
+                Some(event)
             }
             _ => None,
         }
@@ -482,23 +672,49 @@ impl Brain {
 
     // ----- internals -----
 
+    /// The sim contexts that apply to what she is doing now.
+    fn contexts_for(activities: &ActivitiesProfile, doing: Doing) -> Vec<&str> {
+        match doing {
+            Doing::Activity(i) => &activities.activities[i].contexts,
+            Doing::Held => &activities.states.held.contexts,
+            Doing::Falling => &activities.states.falling.contexts,
+            Doing::Hidden => &activities.states.hidden.contexts,
+            Doing::Perched => &activities.states.perched.contexts,
+            Doing::Reacting => &activities.states.reacting.contexts,
+            Doing::Fleeing(_) => &activities.states.fleeing.contexts,
+            Doing::Retreating { index, .. } => &activities.activities[index].contexts,
+        }
+        .iter()
+        .map(String::as_str)
+        .collect()
+    }
+
     fn run_sim_until(&mut self, target_ms: u64) {
         let now = self.now_ms();
         if target_ms <= now {
             return;
         }
-        let contexts: Vec<&str> = match self.current.doing {
-            Doing::Activity(i) => &self.activities.activities[i].contexts,
-            Doing::Held => &self.activities.states.held.contexts,
-            Doing::Falling => &self.activities.states.falling.contexts,
-            Doing::Hidden => &self.activities.states.hidden.contexts,
-            Doing::Perched => &self.activities.states.perched.contexts,
-        }
-        .iter()
-        .map(String::as_str)
-        .collect();
-        // Threshold crossings are not used to wake the brain yet (see the slice notes); the sim still reports them.
+        let contexts = Self::contexts_for(&self.activities, self.current.doing);
         let _ = self.sim.advance(&contexts, target_ms - now);
+    }
+
+    /// The first moment before `until_ms` at which a need crosses a wake threshold, if any. Looks ahead on a copy,
+    /// so the real simulation is not touched.
+    fn first_wake_crossing(&self, until_ms: u64) -> Option<u64> {
+        let now = self.now_ms();
+        if until_ms <= now || self.activities.wake_on.is_empty() {
+            return None;
+        }
+        let mut probe = self.sim.clone();
+        probe
+            .advance(
+                &Self::contexts_for(&self.activities, self.current.doing),
+                until_ms - now,
+            )
+            .into_iter()
+            .filter(|c| c.at_ms > now && self.activities.wakes(c))
+            .map(|c| c.at_ms)
+            .min()
     }
 
     /// Picks the next activity at `now_ms`, standing at `x`, and makes it current.
@@ -511,7 +727,14 @@ impl Brain {
         let mut options: Vec<(usize, f64, Option<f64>)> = Vec::new(); // (index, utility, destination)
         for (i, a) in acts.iter().enumerate() {
             let destination = match a.kind {
-                ActivityKind::Idle => None,
+                ActivityKind::Idle | ActivityKind::Rest | ActivityKind::Sleep => None,
+                // Hiding needs a floor wide enough to be worth walking across.
+                ActivityKind::Hideaway
+                    if self.floor.max_x - self.floor.min_x < 2.0 * EDGE_ZONE_PX =>
+                {
+                    continue;
+                }
+                ActivityKind::Hideaway => None,
                 ActivityKind::Wander => match pick_destination(
                     &mut self.rng,
                     self.floor,
@@ -542,13 +765,49 @@ impl Brain {
         let (index, _, destination) = options[pick];
 
         let def = &acts[index];
+        let mut doing = Doing::Activity(index);
         let (ends_ms, directive) = match def.kind {
+            ActivityKind::Hideaway => {
+                let [lo, hi] = def.duration_seconds.unwrap_or([60.0, 120.0]);
+                let stay_ms = (self.rng.range(lo, hi) * 1000.0).round().max(1.0) as u64;
+                let side = self.nearer_side(x);
+                let to_x = self.floor.hidden_x(side);
+                let speed = def.speed_px_per_second.unwrap_or(100.0);
+                let millis = ((to_x - x).abs() / speed * 1000.0).ceil().max(1.0) as u64;
+                doing = Doing::Retreating {
+                    index,
+                    side,
+                    stay_ms,
+                };
+                (
+                    now_ms + millis,
+                    Directive::GoTo {
+                        from_x: x,
+                        to_x,
+                        speed_px_per_s: speed,
+                        start_ms: now_ms,
+                    },
+                )
+            }
             ActivityKind::Idle => {
                 let [lo, hi] = def.duration_seconds.unwrap_or([5.0, 10.0]);
                 let seconds = self.rng.range(lo, hi);
                 (
                     now_ms + (seconds * 1000.0).round().max(1.0) as u64,
                     Directive::Stand { x },
+                )
+            }
+            ActivityKind::Rest | ActivityKind::Sleep => {
+                let [lo, hi] = def.duration_seconds.unwrap_or([60.0, 120.0]);
+                let seconds = self.rng.range(lo, hi);
+                let pose = if def.kind == ActivityKind::Sleep {
+                    SettlePose::Sleep
+                } else {
+                    SettlePose::Sit
+                };
+                (
+                    now_ms + (seconds * 1000.0).round().max(1.0) as u64,
+                    Directive::Settle { x, pose },
                 )
             }
             ActivityKind::Wander => {
@@ -568,7 +827,16 @@ impl Brain {
         };
 
         self.previous = Some(index);
-        self.set_current(Doing::Activity(index), now_ms, ends_ms, directive)
+        self.set_current(doing, now_ms, ends_ms, directive)
+    }
+
+    /// Which end of the floor is closer to `x`.
+    fn nearer_side(&self, x: f64) -> Side {
+        if x - self.floor.min_x <= self.floor.max_x - x {
+            Side::Left
+        } else {
+            Side::Right
+        }
     }
 
     fn set_current(
@@ -621,6 +889,36 @@ impl Brain {
         }
         let x = x.clamp(self.floor.min_x, self.floor.max_x);
         self.choose_next(now_ms, x)
+    }
+
+    /// Hides at the edge for `stay_ms`, then comes back out by herself.
+    fn hide_for(&mut self, now_ms: u64, side: Side, stay_ms: u64) -> Event {
+        let event = self.hide(now_ms, side, false);
+        self.current.ends_ms = now_ms + stay_ms;
+        event
+    }
+
+    /// A fall that ended on the floor can shake her up. `landed` is what she would do next without it.
+    fn after_landing(&mut self, now_ms: u64, fall_px: f64, landed: Event) -> Event {
+        if !matches!(self.current.doing, Doing::Activity(_)) {
+            return landed; // she hid, or sits on a window: no reaction
+        }
+        let def = self
+            .activities
+            .reactions
+            .landing
+            .iter()
+            .filter(|d| d.min_fall_px.is_some_and(|p| fall_px >= p))
+            .max_by(|a, b| {
+                a.min_fall_px
+                    .partial_cmp(&b.min_fall_px)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .cloned();
+        match def {
+            Some(def) => self.react(now_ms, &def).unwrap_or(landed),
+            None => landed,
+        }
     }
 
     fn hide(&mut self, now_ms: u64, side: Side, peeking: bool) -> Event {

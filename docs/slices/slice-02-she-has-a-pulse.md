@@ -16,6 +16,7 @@ Slice 2 is built in increments. This charter lists them all; only increment 2a e
 | 2b | Seeded random streams saved with snapshots; declarative couplings; depth semantics for `passive` | Not started |
 | 2c | Psyche level and personality development (ADR-0011) | Not started |
 | 2d | `store` crate: SQLite with whole-database encryption (spike S16, ADR-0021); journal and snapshot persistence | Not started |
+| 2d-lite | A plain JSON save of her life (`brain::life`): saved every 30 s and on quit, resumed on start, with time away applied (see below). Stands in for the store until 2d | **Done** |
 | 2e | Minimal activity selection so that `simulate` is driven by choices, not a fixed schedule (see open questions) | Not started |
 
 ## Out of scope
@@ -98,3 +99,25 @@ Structs, enums, `Result`, serde, `BTreeMap`, unit tests, a first library plus bi
 - Measurements:
 - ADR updates:
 - Known issues:
+
+## 2d-lite: she remembers across restarts
+
+Until the encrypted store (2d) exists, her life is one JSON file, `life.json`, in the program's data folder
+(`%APPDATA%` on Windows, as Tauri names it from the app identifier). It holds her `BrainSnapshot` (needs, emotions,
+random stream position, what she was doing, recent pokes), when it was saved, and the ids of her activities.
+
+- **Saving:** every 30 s and when the program quits (a crash loses at most 30 s). The file is written beside itself and
+  renamed into place, so a crash mid-write leaves the old one.
+- **Starting:** a usable file is restored, then `Brain::resume_after_absence(away)` runs. Her needs and moods move on
+  for the time she was away, following the `away` state in `activities.json` (contexts `away`, `resting`, `userIdle`:
+  a little tired, a little more wanting company), capped at 14 days, and she makes a fresh decision where she was left
+  (inside the current floor). Being held, falling, hiding or sitting on a window does not carry across a restart.
+- **Bad files:** a damaged file, another format version, or a changed list of activities is moved to `life.json.bad`
+  (never deleted) and she starts a new life. There is no migration yet.
+- **Development runs:** setting `COMPANION_SEED` means a test run that neither reads nor writes her saved life.
+  `COMPANION_DATA_DIR` picks another folder (the Linux smoke test used it).
+- **Not here yet:** encryption, the input journal, history older than the latest snapshot, and a way to start over from
+  the UI (delete `life.json` for now). The file is plain text; today it holds only numbers.
+
+Threshold crossings now wake the brain (Slice 3d, increment 3): the brain's `wakeOn` list names the crossings that make
+her decide again. The chatter noted above is harmless there, since waking only means choosing again.

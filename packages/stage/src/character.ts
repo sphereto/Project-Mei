@@ -1,4 +1,5 @@
 import type * as THREE from "three";
+import type { Emote } from "./reactions";
 
 /** What the stage tells a character every frame. */
 export interface CharacterInput {
@@ -18,6 +19,12 @@ export interface CharacterInput {
   walk: WalkInput;
   /** 0 standing to 1 sitting on an edge (thighs forward, lower legs hanging, a little kicking). */
   sit: number;
+  /** 0 on her feet to 1 sitting on the floor with her legs out in front of her. */
+  floorSit: number;
+  /** 0 upright to 1 slumped and asleep (eyes closed, head down). Used on top of `floorSit`. */
+  slump: number;
+  /** A reaction in progress: expression, head movement and hop. */
+  emote: Emote;
 }
 
 /** Locomotion state for the walk cycle. */

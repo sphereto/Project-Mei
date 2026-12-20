@@ -21,7 +21,12 @@ export type Directive =
   | { type: "held"; x: number }
   | { type: "fall"; x: number; fromY: number; toY: number; gravityPxPerS2: number; startMs: number }
   | { type: "perch"; windowId: number; relX: number; x: number; y: number }
-  | { type: "hide"; side: Side; hiddenX: number; peekX: number; peeking: boolean };
+  | { type: "hide"; side: Side; hiddenX: number; peekX: number; peeking: boolean }
+  | { type: "settle"; x: number; pose: SettlePose }
+  | { type: "react"; x: number; kind: string; startMs: number; durationMs: number };
+
+/** Sitting down on the floor to rest, or curled up asleep. */
+export type SettlePose = "sit" | "sleep";
 
 /**
  * The top edge of a window as a place to sit. `y` is the height of the edge above the floor line (Stage pixels);
@@ -40,6 +45,7 @@ export type BodyEvent =
   | { type: "grab"; x: number }
   | { type: "drop"; x: number; y: number }
   | { type: "poke" }
+  | { type: "pat" }
   | { type: "pointerNear"; near: boolean };
 
 /** What the engine sends when a Stage attaches. */
@@ -71,13 +77,31 @@ export interface Pose {
   perch: { windowId: number; relX: number } | null;
   /** Hidden and sliding out to look at the pointer. */
   peeking: boolean;
+  /** Resting on the floor (sitting, or asleep), or null when on her feet. */
+  settle: SettlePose | null;
+  /** A reaction in progress: what kind, and how far through it she is. */
+  react: { kind: string; elapsedMs: number; durationMs: number } | null;
 }
 
 /** Position, and whether she is still walking, at an engine time. */
 export function poseAt(directive: Directive, engineMs: number): Pose {
-  const base = { y: 0, walking: false, direction: 0 as const, mode: "free" as const, peeking: false, perch: null };
+  const base = {
+    y: 0,
+    walking: false,
+    direction: 0 as const,
+    mode: "free" as const,
+    peeking: false,
+    perch: null,
+    settle: null as SettlePose | null,
+    react: null as Pose["react"],
+  };
   if (directive.type === "stand") return { ...base, x: directive.x };
   if (directive.type === "held") return { ...base, x: directive.x, mode: "held" };
+  if (directive.type === "settle") return { ...base, x: directive.x, settle: directive.pose };
+  if (directive.type === "react") {
+    const elapsedMs = Math.max(0, engineMs - directive.startMs);
+    return { ...base, x: directive.x, react: { kind: directive.kind, elapsedMs, durationMs: directive.durationMs } };
+  }
   if (directive.type === "fall") {
     const t = Math.max(0, (engineMs - directive.startMs) / 1000);
     const y = Math.max(directive.toY, directive.fromY - 0.5 * directive.gravityPxPerS2 * t * t);

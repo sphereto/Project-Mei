@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { VrmCharacter } from "./vrm";
+import { NEUTRAL, type Emote } from "./reactions";
+
+/** The new inputs, switched off: on her feet, awake, no reaction. */
+const CALM = { floorSit: 0, slump: 0, emote: NEUTRAL };
 
 // test-fixtures/test-model.vrm is a tiny original VRM 1.0 file written by make_test_vrm.py.
 function loadFixture(): ArrayBuffer {
@@ -42,6 +46,7 @@ describe("VrmCharacter", () => {
       lookTarget: new THREE.Vector3(1, 1, 3),
       walk: { blend: 0, phase: 0 },
       sit: 0,
+      ...CALM,
     });
     expect(Number.isFinite(character.headPosition(new THREE.Vector3()).x)).toBe(true);
   });
@@ -59,6 +64,7 @@ describe("VrmCharacter physics and pose", () => {
         lookTarget: new THREE.Vector3(0, 1, 3),
       walk: { blend: 0, phase: 0 },
       sit: 0,
+      ...CALM,
       });
     }
   };
@@ -106,6 +112,7 @@ describe("VrmCharacter physics and pose", () => {
       lookTarget: new THREE.Vector3(0, 1, 3),
       walk: { blend: 0, phase: 0 },
       sit: 0,
+      ...CALM,
     });
     expect(sidewaysOffset(character)).toBeLessThan(0.3);
   });
@@ -129,6 +136,7 @@ describe("VrmCharacter walking", () => {
     lookTarget: new THREE.Vector3(0, 1, 3),
     walk: { blend, phase },
     sit: 0,
+    ...CALM,
   });
 
   it("swings the legs in opposition while walking and keeps them still when standing", async () => {
@@ -143,3 +151,57 @@ describe("VrmCharacter walking", () => {
   });
 });
 
+
+describe("VrmCharacter resting and reacting", () => {
+  const input = (extra: Partial<{ floorSit: number; slump: number; emote: Emote }>) => ({
+    dt: 1 / 60,
+    time: 0,
+    gaze: { yaw: 0, pitch: 0 },
+    blink: 0,
+    breath: 0,
+    lookTarget: new THREE.Vector3(0, 1, 3),
+    walk: { blend: 0, phase: 0 },
+    sit: 0,
+    ...CALM,
+    ...extra,
+  });
+  const bone = (character: VrmCharacter, name: string) =>
+    (character as unknown as { vrm: { humanoid: { getNormalizedBoneNode(n: string): THREE.Object3D } } }).vrm.humanoid.getNormalizedBoneNode(name);
+
+  it("sits on the floor with her legs out in front", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    character.update(input({ floorSit: 1 }));
+    expect(bone(character, "leftUpperLeg").rotation.x).toBeLessThan(-1);
+    expect(bone(character, "rightUpperLeg").rotation.x).toBeLessThan(-1);
+  });
+
+  it("folds forward when asleep", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    character.update(input({ floorSit: 1, slump: 1 }));
+    expect(bone(character, "head").rotation.x).toBeGreaterThan(0.4);
+    expect(bone(character, "spine").rotation.x).toBeGreaterThan(0.2);
+  });
+
+  it("shows the reaction's expression and clears the others, even on a model that lacks them", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    const manager = (character as unknown as { vrm: { expressionManager: { setValue(n: string, v: number): void } } }).vrm.expressionManager;
+    const set = new Map<string, number>();
+    const original = manager.setValue.bind(manager);
+    manager.setValue = (name, value) => {
+      set.set(name, value);
+      original(name, value);
+    };
+    character.update(input({ emote: { expression: "happy", weight: 0.8, headYaw: 0, headPitch: 0, bob: 0 } }));
+    expect(set.get("happy")).toBeCloseTo(0.8, 5);
+    expect(set.get("angry")).toBe(0);
+    expect(set.get("surprised")).toBe(0);
+    character.update(input({}));
+    expect(set.get("happy")).toBe(0);
+  });
+
+  it("turns her head with the reaction", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    character.update(input({ emote: { expression: "angry", weight: 1, headYaw: 0.3, headPitch: 0, bob: 0 } }));
+    expect(bone(character, "head").rotation.y).toBeGreaterThan(0.1);
+  });
+});
