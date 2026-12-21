@@ -307,8 +307,12 @@ fn life(args: &[String]) -> Result<(), String> {
             }
             other => format!("{other:?}"),
         };
+        let says = event
+            .say
+            .as_ref()
+            .map_or(String::new(), |s| format!("  says \"{}\"", s.text));
         println!(
-            "{:>8.1}s  {:<8} {what}  ({:.1}s)",
+            "{:>8.1}s  {:<8} {what}  ({:.1}s){says}",
             event.at_ms as f64 / 1000.0,
             event.activity,
             (end - event.at_ms) as f64 / 1000.0

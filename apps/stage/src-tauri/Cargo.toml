@@ -19,6 +19,8 @@ overlay-core = { path = "../../../crates/overlay-core" }
 platform-win = { path = "../../../crates/platform-win" }
 brain = { path = "../../../crates/brain" }
 sim = { path = "../../../crates/sim" }
+provider = { path = "../../../crates/provider" }
+egress = { path = "../../../crates/egress" }
 
 [lints.rust]
 unsafe_code = "deny"

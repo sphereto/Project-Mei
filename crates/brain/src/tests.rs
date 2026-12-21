@@ -211,6 +211,8 @@ fn needs_change_what_she_wants() {
                     },
                     previous: None,
                     recent_pokes: Vec::new(),
+                    last_said_ms: None,
+                    last_lines: Default::default(),
                 },
             )
             .unwrap();
@@ -1534,6 +1536,17 @@ mod wake_tests {
     }
 
     #[test]
+    fn one_crossing_wakes_her_once() {
+        let mut brain = tired_brain(true);
+        let events = brain.advance_to(HOUR);
+        let near = events
+            .iter()
+            .filter(|e| (e.at_ms as i64 - 600_000).abs() < 2_000)
+            .count();
+        assert_eq!(near, 1, "{events:?}");
+    }
+
+    #[test]
     fn without_wake_thresholds_she_carries_on_until_the_activity_ends() {
         let mut brain = tired_brain(false);
         assert!(brain.advance_to(HOUR).is_empty());
@@ -1572,5 +1585,482 @@ mod wake_tests {
                 .to_string();
             assert!(err.contains("wakeOn"), "{bad}: {err}");
         }
+    }
+}
+
+mod speech_tests {
+    use super::*;
+
+    fn said(e: &Event) -> &str {
+        &e.say.as_ref().expect("she speaks").text
+    }
+
+    fn calm() -> Brain {
+        for seed in 0..200 {
+            let (brain, _) = new_brain(seed);
+            if brain.activity_id() == "idle" {
+                return brain;
+            }
+        }
+        panic!("no seed starts idle");
+    }
+
+    #[test]
+    fn she_answers_being_poked_in_words_that_fit_the_rung() {
+        let mut brain = calm();
+        brain.poke(1_000);
+        let e = brain.poke(2_000).unwrap(); // huff
+        let bank = &brain.activities.speech.triggers["react.huff"];
+        assert!(bank.lines.iter().any(|l| l == said(&e)));
+        // Replies to touch ignore the gap between lines.
+        let e = brain.poke(3_000).unwrap();
+        assert!(e.say.is_some(), "annoyed answers straight away");
+    }
+
+    #[test]
+    fn she_does_not_repeat_a_line_twice_running() {
+        let mut brain = calm();
+        let mut previous = String::new();
+        for i in 0..30 {
+            let e = brain.pat(1_000 + i * 60_000).unwrap();
+            let line = said(&e).to_string();
+            assert_ne!(line, previous);
+            previous = line;
+            brain.advance_to(1_000 + i * 60_000 + 30_000);
+        }
+    }
+
+    #[test]
+    fn idle_chatter_keeps_its_distance_from_other_speech() {
+        let gap = 300_000;
+        for seed in 1..=4 {
+            let (mut brain, first) = new_brain(seed);
+            let events: Vec<Event> = first
+                .into_iter()
+                .chain(brain.advance_to(24 * HOUR))
+                .collect();
+            let mut last: Option<u64> = None;
+            let mut lines = 0;
+            for e in &events {
+                if e.say.is_some() {
+                    lines += 1;
+                    if let Some(l) = last {
+                        assert!(e.at_ms - l >= gap, "seed {seed}: {} ms apart", e.at_ms - l);
+                    }
+                    last = Some(e.at_ms);
+                }
+            }
+            assert!(
+                (1..=60).contains(&lines),
+                "seed {seed}: {lines} lines in a day"
+            );
+        }
+    }
+
+    #[test]
+    fn a_character_without_a_phrase_bank_is_silent() {
+        let (sim, mut acts) = profiles();
+        acts.speech = Speech::default();
+        let (mut brain, first) = Brain::new(sim, acts, 3, floor());
+        let events: Vec<Event> = first
+            .into_iter()
+            .chain(brain.advance_to(6 * HOUR))
+            .collect();
+        assert!(events.iter().all(|e| e.say.is_none()));
+        assert!(brain.pat(7 * HOUR).unwrap().say.is_none());
+    }
+
+    #[test]
+    fn she_greets_you_after_a_long_absence_but_not_a_short_one() {
+        let (mut brain, _) = new_brain(2);
+        brain.advance_to(HOUR);
+        let e = brain.resume_after_absence(2 * HOUR);
+        let bank = &brain.activities.speech.triggers["resume"];
+        assert!(bank.lines.iter().any(|l| l == said(&e)));
+
+        let (mut brain, _) = new_brain(2);
+        brain.advance_to(HOUR);
+        let e = brain.resume_after_absence(60_000);
+        let greeting = &brain.activities.speech.triggers["resume"].lines;
+        assert!(e.say.is_none_or(|s| !greeting.contains(&s.text)));
+    }
+
+    #[test]
+    fn speech_travels_with_the_event_and_is_absent_when_silent() {
+        let mut brain = calm();
+        let loud = brain.pat(1_000).unwrap();
+        let json = serde_json::to_value(&loud).unwrap();
+        assert!(json["say"]["text"].is_string());
+        assert!(json["say"]["durationMs"].as_u64().unwrap() >= 1800);
+        let (mut quiet, _) = new_brain(1);
+        let e = quiet.advance_to(1).pop();
+        let silent = serde_json::to_value(e.unwrap_or(loud.clone())).unwrap();
+        if silent["say"].is_null() {
+            assert!(silent.get("say").is_none());
+        }
+    }
+
+    #[test]
+    fn the_last_line_and_the_time_survive_a_save() {
+        let mut brain = calm();
+        let first = brain.pat(1_000).unwrap();
+        let json = serde_json::to_string(&brain.snapshot()).unwrap();
+        let (sim, acts) = profiles();
+        let mut restored = Brain::restore(sim, acts, serde_json::from_str(&json).unwrap()).unwrap();
+        for i in 1..20 {
+            let e = restored.pat(1_000 + i * 60_000).unwrap();
+            if i == 1 {
+                assert_ne!(said(&e), said(&first));
+            }
+        }
+    }
+
+    #[test]
+    fn bad_phrase_banks_are_rejected() {
+        let (sim, _) = profiles();
+        let check = |edit: &dyn Fn(&mut serde_json::Value), expect: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(ACT_JSON).unwrap();
+            edit(&mut v);
+            let err = ActivitiesProfile::from_json(&v.to_string(), &sim)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expect), "{expect}: {err}");
+        };
+        check(
+            &|v| v["speech"]["triggers"]["react.nonsense"] = serde_json::json!({"lines": ["hi"]}),
+            "react.nonsense",
+        );
+        check(
+            &|v| v["speech"]["triggers"]["start.nothing"] = serde_json::json!({"lines": ["hi"]}),
+            "start.nothing",
+        );
+        check(
+            &|v| v["speech"]["triggers"]["emerge"]["lines"] = serde_json::json!([]),
+            "at least one line",
+        );
+        check(
+            &|v| v["speech"]["triggers"]["emerge"]["lines"] = serde_json::json!(["x".repeat(101)]),
+            "1 to 100 characters",
+        );
+        check(
+            &|v| v["speech"]["triggers"]["emerge"]["chance"] = serde_json::json!(1.5),
+            "chance",
+        );
+    }
+}
+
+mod chat_tests {
+    use super::*;
+    use crate::conversation::{Condition, normalize};
+
+    fn calm() -> Brain {
+        for seed in 0..200 {
+            let (brain, _) = new_brain(seed);
+            if brain.activity_id() == "idle" {
+                return brain;
+            }
+        }
+        panic!("no seed starts idle");
+    }
+
+    fn lines_of(brain: &Brain, intent: &str) -> Vec<String> {
+        brain
+            .activities
+            .speech
+            .conversation
+            .intents
+            .iter()
+            .find(|i| i.id == intent)
+            .unwrap()
+            .lines
+            .clone()
+    }
+
+    #[test]
+    fn messages_are_cleaned_up_before_matching() {
+        assert_eq!(normalize("  Hi!! How ARE you?  "), "hi how are you");
+        assert_eq!(normalize("it\u{2019}s fine..."), "it's fine");
+        assert_eq!(normalize("???"), "");
+    }
+
+    #[test]
+    fn conditions_read_naturally() {
+        let c = Condition::parse("energy<0.3").unwrap();
+        assert!(c.holds(Some(0.2)) && !c.holds(Some(0.3)) && !c.holds(None));
+        let c = Condition::parse("happiness > 0.6").unwrap();
+        assert!(c.holds(Some(0.7)) && !c.holds(Some(0.6)));
+        for bad in ["energy", "energy<", "<0.3", "energy<0.3>0.1", "energy<abc"] {
+            assert!(Condition::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn she_answers_a_greeting() {
+        let mut brain = calm();
+        let turn = brain.chat(5_000, "Hello there!").unwrap();
+        assert!(
+            lines_of(&brain, "greeting").contains(&turn.reply)
+                || brain.activities.speech.conversation.intents[0]
+                    .moods
+                    .iter()
+                    .any(|m| m.lines.contains(&turn.reply))
+        );
+        assert_eq!(turn.event.say.as_ref().unwrap().text, turn.reply);
+    }
+
+    #[test]
+    fn the_longest_keyword_wins_and_only_whole_words_count() {
+        let mut brain = calm();
+        let how = brain.chat(5_000, "hi, how are you?").unwrap().reply;
+        let all_how: Vec<String> = brain.activities.speech.conversation.intents[1]
+            .moods
+            .iter()
+            .flat_map(|m| m.lines.clone())
+            .chain(lines_of(&brain, "how_are_you"))
+            .collect();
+        assert!(all_how.contains(&how), "{how}");
+        // "high" and "this" contain "hi" but are not the word.
+        let fallback = brain.activities.speech.conversation.fallback.clone();
+        assert!(fallback.contains(&brain.chat(60_000, "that is quite high").unwrap().reply));
+    }
+
+    #[test]
+    fn how_she_feels_shapes_her_answer() {
+        let mut tired = calm();
+        let mut snap = tired.snapshot();
+        snap.sim.needs.insert("energy".into(), 0.1);
+        let (sim, acts) = profiles();
+        let mut tired_brain = Brain::restore(sim, acts, snap).unwrap();
+        let reply = tired_brain.chat(5_000, "how are you?").unwrap().reply;
+        assert!(
+            reply.contains("sleepy") || reply.contains("Tired"),
+            "{reply}"
+        );
+        // A rested, content one does not complain of tiredness.
+        let reply = tired.chat(5_000, "how are you?").unwrap().reply;
+        assert!(!reply.contains("sleepy"), "{reply}");
+    }
+
+    #[test]
+    fn unknown_messages_get_a_gentle_fallback() {
+        let mut brain = calm();
+        let reply = brain.chat(5_000, "colorless green ideas").unwrap().reply;
+        assert!(
+            brain
+                .activities
+                .speech
+                .conversation
+                .fallback
+                .contains(&reply)
+        );
+    }
+
+    #[test]
+    fn she_does_not_repeat_herself_to_the_same_kind_of_message() {
+        let mut brain = calm();
+        let mut last = String::new();
+        for i in 0..25 {
+            let reply = brain.chat(5_000 + i * 60_000, "thanks").unwrap().reply;
+            assert_ne!(reply, last);
+            last = reply;
+        }
+    }
+
+    #[test]
+    fn talking_to_her_eases_loneliness_and_boredom() {
+        let mut brain = calm();
+        let before = brain.sim_state().clone();
+        brain.chat(5_000, "thank you");
+        let after = brain.sim_state();
+        assert!(after.needs["social_desire"] < before.needs["social_desire"]);
+        assert!(after.emotions["happiness"] > before.emotions["happiness"]);
+    }
+
+    #[test]
+    fn she_turns_to_talk_for_as_long_as_the_subtitle_lasts() {
+        let mut brain = calm();
+        let turn = brain.chat(5_000, "hello").unwrap();
+        let say = turn.event.say.clone().unwrap();
+        let Directive::React {
+            kind,
+            start_ms,
+            duration_ms,
+            ..
+        } = turn.event.directive
+        else {
+            panic!("{:?}", turn.event);
+        };
+        assert_eq!(kind, "talk");
+        assert_eq!(start_ms, 5_000);
+        assert_eq!(duration_ms, say.duration_ms);
+        assert_eq!(brain.next_deadline_ms(), 5_000 + duration_ms);
+    }
+
+    #[test]
+    fn asleep_she_wakes_and_answers_sleepily() {
+        let (sim, acts) = profiles();
+        let sleep = acts
+            .activities
+            .iter()
+            .position(|a| a.kind == ActivityKind::Sleep)
+            .unwrap();
+        let (brain, _) = Brain::new(sim.clone(), acts.clone(), 3, floor());
+        let mut snap = brain.snapshot();
+        snap.set_doing_for_test(Doing::Activity(sleep));
+        let mut brain = Brain::restore(sim, acts, snap).unwrap();
+        assert!(brain.is_asleep());
+        let turn = brain.chat(5_000, "hello").unwrap();
+        assert!(
+            brain
+                .activities
+                .speech
+                .conversation
+                .asleep
+                .contains(&turn.reply)
+        );
+        assert!(!brain.is_asleep());
+        assert!(matches!(&turn.event.directive, Directive::React { kind, .. } if kind == "groggy"));
+    }
+
+    #[test]
+    fn held_she_still_answers_where_she_is() {
+        let mut brain = calm();
+        brain.grab(1_000, 500.0);
+        let turn = brain.chat(2_000, "hello").unwrap();
+        assert!(matches!(turn.event.directive, Directive::Held { .. }));
+        assert!(turn.event.say.is_some());
+        assert!(brain.is_held(), "chatting does not put her down");
+    }
+
+    #[test]
+    fn an_ai_reply_replaces_the_authored_line_but_everything_else_still_happens() {
+        let mut brain = calm();
+        let before = brain.sim_state().clone();
+        let turn = brain
+            .chat_with(
+                5_000,
+                "hello",
+                Some("Good evening, I was just thinking of you.".into()),
+            )
+            .unwrap();
+        assert_eq!(turn.reply, "Good evening, I was just thinking of you.");
+        assert_eq!(turn.event.say.as_ref().unwrap().text, turn.reply);
+        assert!(matches!(&turn.event.directive, Directive::React { kind, .. } if kind == "talk"));
+        let after = brain.sim_state();
+        assert!(after.needs["social_desire"] < before.needs["social_desire"]);
+    }
+
+    #[test]
+    fn a_blank_ai_reply_falls_back_to_her_own_words() {
+        let mut brain = calm();
+        let turn = brain
+            .chat_with(5_000, "thanks", Some("   ".into()))
+            .unwrap();
+        assert!(!turn.reply.trim().is_empty());
+        assert!(lines_of(&brain, "thanks").contains(&turn.reply));
+    }
+
+    #[test]
+    fn an_ai_reply_still_wakes_her() {
+        let (sim, acts) = profiles();
+        let sleep = acts
+            .activities
+            .iter()
+            .position(|a| a.kind == ActivityKind::Sleep)
+            .unwrap();
+        let (brain, _) = Brain::new(sim.clone(), acts.clone(), 3, floor());
+        let mut snap = brain.snapshot();
+        snap.set_doing_for_test(Doing::Activity(sleep));
+        let mut brain = Brain::restore(sim, acts, snap).unwrap();
+        let turn = brain
+            .chat_with(5_000, "wake up", Some("Mmh... yes?".into()))
+            .unwrap();
+        assert_eq!(turn.reply, "Mmh... yes?");
+        assert!(!brain.is_asleep());
+    }
+
+    #[test]
+    fn the_moment_describes_what_she_is_doing_and_feeling() {
+        let (doing, feelings) = calm().chat_moment();
+        assert_eq!(doing, "standing around");
+        assert!(feelings.len() < 8);
+
+        let (sim, acts) = profiles();
+        let (brain, _) = Brain::new(sim.clone(), acts.clone(), 3, floor());
+        let mut snap = brain.snapshot();
+        snap.sim.needs.insert("energy".into(), 0.1);
+        snap.sim.needs.insert("boredom".into(), 0.9);
+        let tired = Brain::restore(sim, acts, snap).unwrap();
+        let (_, feelings) = tired.chat_moment();
+        assert!(
+            feelings.contains(&"very sleepy".to_string()),
+            "{feelings:?}"
+        );
+        assert!(feelings.contains(&"bored".to_string()), "{feelings:?}");
+    }
+
+    #[test]
+    fn held_she_says_so() {
+        let mut brain = calm();
+        brain.grab(1_000, 500.0);
+        assert_eq!(
+            brain.chat_moment().0,
+            "being held up in the air by the user"
+        );
+    }
+
+    #[test]
+    fn a_character_without_conversation_lines_does_not_answer() {
+        let (sim, mut acts) = profiles();
+        acts.speech.conversation = Default::default();
+        let (mut brain, _) = Brain::new(sim, acts, 3, floor());
+        assert!(brain.chat(1_000, "hello").is_none());
+    }
+
+    #[test]
+    fn bad_conversation_data_is_rejected() {
+        let (sim, _) = profiles();
+        let check = |edit: &dyn Fn(&mut serde_json::Value), expect: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(ACT_JSON).unwrap();
+            edit(&mut v);
+            let err = ActivitiesProfile::from_json(&v.to_string(), &sim)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expect), "{expect}: {err}");
+        };
+        use serde_json::json;
+        check(
+            &|v| v["speech"]["conversation"]["intents"][0]["keywords"] = json!(["Hello!"]),
+            "keyword",
+        );
+        check(
+            &|v| v["speech"]["conversation"]["intents"][1]["moods"][0]["when"] = json!("hunger<1"),
+            "condition",
+        );
+        check(
+            &|v| v["speech"]["conversation"]["effects"]["needs"]["nope"] = json!(0.1),
+            "nope",
+        );
+        check(
+            &|v| {
+                v["speech"]["conversation"]["feelings"] = json!([{"when": "hunger<1", "text": "x"}])
+            },
+            "feeling",
+        );
+        check(
+            &|v| {
+                v["speech"]["conversation"]["feelings"] =
+                    json!([{"when": "energy<0.2", "text": ""}])
+            },
+            "1 to 40",
+        );
+        check(
+            &|v| v["speech"]["conversation"]["fallback"] = json!([]),
+            "fallback",
+        );
+        check(
+            &|v| v["speech"]["conversation"]["intents"][0]["lines"] = json!(["x".repeat(161)]),
+            "greeting",
+        );
     }
 }

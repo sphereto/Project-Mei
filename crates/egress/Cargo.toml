@@ -1,0 +1,13 @@
+[package]
+name = "egress"
+description = "The only way out to the network (ADR-0017): https only, a host allowlist, size and rate limits, no redirects, and secret redaction."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# rustls with the operating system's certificate store (so company proxies and updated roots just work).
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Lets the Stage window listen to events from the native side.",
-  "windows": ["stage"],
+  "description": "Lets the Stage and chat windows listen to events from the native side.",
+  "windows": ["stage", "companion"],
   "permissions": ["core:default"]
 }

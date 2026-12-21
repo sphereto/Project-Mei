@@ -33,6 +33,10 @@ use tauri::{
 };
 
 const STAGE: &str = "stage";
+const COMPANION: &str = "companion";
+/// The longest message the chat window will pass on. (The brain ignores anything it cannot match anyway;
+/// this just keeps a pasted novel from travelling through the channels.)
+const MAX_CHAT_CHARS: usize = 400;
 /// How far above the bottom of the screen her feet rest (the floor line). The renderer is told this number, so the
 /// engine and the renderer agree on what "height above the floor" means.
 const FLOOR_MARGIN_PX: f64 = 48.0;
@@ -155,6 +159,94 @@ fn engine_body_event(
     engine.body_event(event)
 }
 
+/// The chat window sends what the user typed. Her answer comes back as a `said` event.
+#[tauri::command]
+fn chat_send(text: String, engine: State<'_, engine::EngineHandle>) -> Result<(), String> {
+    let text: String = text.trim().chars().take(MAX_CHAT_CHARS).collect();
+    if text.is_empty() {
+        return Ok(());
+    }
+    engine.chat(text)
+}
+
+/// What the settings panel shows. The key itself is never sent to the page: only whether one is stored.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    settings: provider::settings::Settings,
+    has_key: bool,
+    /// "secure" (Windows Credential Manager) or "session" (kept in memory until she quits).
+    key_storage: &'static str,
+    /// True when `COMPANION_*` environment variables override the saved settings (development).
+    env_override: bool,
+    /// False when this run has nowhere to save settings.
+    can_save: bool,
+}
+
+fn stored_key() -> Option<String> {
+    platform_win::credential::read(provider::settings::KEY_NAME)
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+fn ai_settings_get(file: State<'_, engine::SettingsFile>) -> SettingsView {
+    let settings = file
+        .0
+        .as_deref()
+        .map(provider::settings::Settings::load)
+        .unwrap_or_default();
+    SettingsView {
+        settings,
+        has_key: stored_key().is_some(),
+        key_storage: match platform_win::credential::storage() {
+            platform_win::credential::Storage::Secure => "secure",
+            platform_win::credential::Storage::Session => "session",
+        },
+        env_override: std::env::var_os("COMPANION_PROVIDER").is_some(),
+        can_save: file.0.is_some(),
+    }
+}
+
+/// Saves the choices (and a new key, if one was typed), then makes the engine use them. Nothing is saved unless the
+/// whole combination would work, and the reason is returned as text for the panel to show.
+#[tauri::command]
+fn ai_settings_save(
+    settings: provider::settings::Settings,
+    key: Option<String>,
+    file: State<'_, engine::SettingsFile>,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<(), String> {
+    let path = file
+        .0
+        .as_deref()
+        .ok_or("this run has no place to save settings")?;
+    let new_key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let effective_key = new_key.clone().or_else(stored_key);
+    settings.validate(effective_key.as_deref())?;
+    if let Some(key) = &new_key {
+        platform_win::credential::write(provider::settings::KEY_NAME, key)
+            .map_err(|e| e.to_string())?;
+    }
+    settings
+        .save(path)
+        .map_err(|e| format!("could not save: {e}"))?;
+    engine.reconfigure()
+}
+
+/// Forgets the stored key.
+#[tauri::command]
+fn ai_key_forget(engine: State<'_, engine::EngineHandle>) -> Result<(), String> {
+    platform_win::credential::delete(provider::settings::KEY_NAME).map_err(|e| e.to_string())?;
+    engine.reconfigure()
+}
+
+/// The chat window's footer: is an AI connected, and how much of the budget is used.
+#[tauri::command]
+fn ai_status(engine: State<'_, engine::EngineHandle>) -> Result<engine::AiView, String> {
+    engine.ai_status()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RendererOptions {
@@ -257,6 +349,28 @@ fn open_stage(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Opens the chat window, or brings it to the front if it is already open.
+fn open_companion(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(window) = app.get_webview_window(COMPANION) {
+        let _ = window.unminimize();
+        window.show()?;
+        window.set_focus()?;
+        return Ok(());
+    }
+    // An ordinary window (frame, taskbar button, normal focus), unlike the Stage. Closing it only closes the
+    // chat; she carries on living.
+    WebviewWindowBuilder::new(app, COMPANION, WebviewUrl::App("companion.html".into()))
+        .title("Chat")
+        .inner_size(380.0, 520.0)
+        .min_inner_size(300.0, 300.0)
+        .resizable(true)
+        .build()?;
+    if logging() {
+        eprintln!("[companion] chat window opened");
+    }
+    Ok(())
+}
+
 /// Destroys the Stage window. The engine keeps running.
 fn close_stage(app: &AppHandle) {
     let control = app.state::<StageControl>();
@@ -278,15 +392,21 @@ fn close_stage(app: &AppHandle) {
 
 fn add_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     // The Stage has no taskbar button and no frame, so the tray menu is the way to hide it or quit.
+    let chat = MenuItem::with_id(app, "chat", "Chat\u{2026}", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Hide Stage", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle, &quit])?;
+    let menu = Menu::with_items(app, &[&chat, &toggle, &quit])?;
     let toggle_item = toggle.clone();
     let mut builder = TrayIconBuilder::new()
         .tooltip("Desktop Companion")
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
+            "chat" => {
+                if let Err(e) = open_companion(app) {
+                    eprintln!("could not open the chat window: {e}");
+                }
+            }
             "toggle" => {
                 if toggle_stage(app) {
                     let _ = toggle_item.set_text("Hide Stage");
@@ -466,6 +586,11 @@ fn main() {
             renderer_options,
             engine_attach,
             engine_body_event,
+            chat_send,
+            ai_status,
+            ai_settings_get,
+            ai_settings_save,
+            ai_key_forget,
             get_surfaces
         ])
         .setup(move |app| {
@@ -485,6 +610,10 @@ fn main() {
                     thread::sleep(Duration::from_secs(secs));
                     quit_handle.exit(0);
                 });
+            }
+            // For smoke tests and first-run checks: open the chat window straight away.
+            if std::env::var_os("COMPANION_OPEN_CHAT").is_some() {
+                open_companion(handle)?;
             }
             // For smoke tests: hide and show the Stage every N seconds, as the tray item would.
             if let Some(secs) = std::env::var("COMPANION_TOGGLE_STAGE_SECS").ok().and_then(|s| s.parse().ok()) {

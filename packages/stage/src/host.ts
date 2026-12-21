@@ -159,7 +159,7 @@ function createBrowserHost(): Host {
         directive = { type: "react", x: floor.maxX, kind: demo.slice(6), startMs: 0, durationMs: 1_000_000 };
       } else if (demo === "perch") {
         directive = { type: "perch", windowId: demoPerch.id, relX: 300, x: demoPerch.left + 300, y: demoPerch.y };
-      } else if (demo) {
+      } else if (demo && demo !== "say") {
         const side = demo.endsWith("Right") ? "right" : "left";
         const sign = side === "left" ? -1 : 1;
         const edge = side === "left" ? floor.minX : floor.maxX;
@@ -173,7 +173,20 @@ function createBrowserHost(): Host {
       }
       return { nowMs: startMs, activity: "browser", floor, directive };
     },
-    onEngineEvent() {},
+    onEngineEvent(callback) {
+      // `?demo=say` has her speak a line a moment after the page opens (a long one, so it can be looked at).
+      if (params.get("demo") === "say") {
+        window.setTimeout(() => {
+          callback({
+            // Older than the starting directive, so the body ignores it and only the words are used.
+            atMs: -1,
+            activity: "browser",
+            directive: { type: "stand", x: 0 },
+            say: { text: params.get("text") ?? "Welcome back! I missed you.", durationMs: 600_000 },
+          });
+        }, 600);
+      }
+    },
     bodyEvent() {},
     async getSurfaces() {
       return params.get("demo") === "perch" ? [demoPerch] : [];

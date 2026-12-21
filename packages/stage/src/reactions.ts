@@ -54,6 +54,8 @@ const RECIPES: Record<string, Recipe> = {
   upset: { expression: "sad", weight: 0.9, pitch: 0.2 },
   happy: { expression: "happy", weight: 1, nod: [0.07, 7], hop: [0.012, 9] },
   groggy: { expression: "relaxed", weight: 0.6, pitch: 0.28, sway: 0.12 },
+  // She turns to you while she answers: a soft smile and a small attentive nod.
+  talk: { expression: "relaxed", weight: 0.45, nod: [0.05, 5], pitch: -0.03 },
   // After a fall: a start and a little hop, or woozy and swaying.
   startled: { expression: "surprised", weight: 0.9, pitch: -0.1, hop: [0.02, 10] },
   dizzy: { expression: "sad", weight: 0.5, pitch: 0.2, sway: 0.25, shake: [0.1, 5] },

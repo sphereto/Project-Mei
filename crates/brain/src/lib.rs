@@ -9,6 +9,7 @@
 //! Positions are in Stage pixels (the CSS pixels of the Stage window) along the floor, measured from the left edge. The Stage
 //! tells the brain how wide the floor is; the brain tells the Stage where to walk.
 
+pub mod conversation;
 pub mod life;
 mod profile;
 mod rng;
@@ -18,13 +19,14 @@ mod tests;
 
 pub use profile::{
     ActivitiesProfile, ActivityDef, ActivityKind, ForcedStates, ProfileError, ReactionDef,
-    Reactions, StateDef,
+    Reactions, Speech, StateDef, Trigger,
 };
 pub use rng::Rng;
 pub use surfaces::{Perch, WindowRect};
 
 use serde::{Deserialize, Serialize};
 use sim::{Sim, SimProfile, SimState};
+use std::collections::BTreeMap;
 
 /// How many random spots to try before deciding that a wander is not possible on this floor.
 const WANDER_TRIES: u32 = 8;
@@ -35,6 +37,12 @@ const GRAVITY_PX_PER_S2: f64 = 2500.0;
 const EDGE_ZONE_PX: f64 = 70.0;
 /// Below this height a drop counts as already on the floor.
 const LANDED_PX: f64 = 1.0;
+/// After a threshold crossing wakes her, crossings reported this soon after are the same one.
+const WAKE_REARM_MS: u64 = 1000;
+
+/// Being alone for at least this long earns a greeting when the program starts again.
+const GREETING_AFTER_MS: u64 = 5 * 60 * 1000;
+
 /// When she comes out of hiding she walks this far in from the edge of the floor, at least and at most.
 const EMERGE_DISTANCE_PX: (f64, f64) = (150.0, 500.0);
 
@@ -160,6 +168,26 @@ pub struct Event {
     pub at_ms: u64,
     pub activity: String,
     pub directive: Directive,
+    /// Something she says out loud as she does it (shown as a subtitle), if anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub say: Option<Say>,
+}
+
+/// Her answer to a typed message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatTurn {
+    pub reply: String,
+    /// What the Stage should do and show: the reply is its `say`.
+    pub event: Event,
+}
+
+/// A line of speech for the Stage to show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Say {
+    pub text: String,
+    /// How long the subtitle stays up, in milliseconds.
+    pub duration_ms: u64,
 }
 
 /// Where the body is and what it is doing, for a Stage that has just attached (or reattached).
@@ -212,6 +240,10 @@ pub struct BrainSnapshot {
     previous: Option<usize>,
     #[serde(default)]
     recent_pokes: Vec<u64>,
+    #[serde(default)]
+    last_said_ms: Option<u64>,
+    #[serde(default)]
+    last_lines: BTreeMap<String, usize>,
 }
 
 impl BrainSnapshot {
@@ -233,6 +265,13 @@ pub struct Brain {
     perches: Vec<Perch>,
     /// When she was recently poked (engine ms), for the escalating ladder.
     recent_pokes: Vec<u64>,
+    /// When she last spoke (engine ms), for the minimum gap between lines.
+    last_said_ms: Option<u64>,
+    /// The line she used last for each trigger, so she does not say the same one twice running.
+    last_lines: BTreeMap<String, usize>,
+    /// When a threshold crossing last woke her (not saved). The simulation may still be a hair short of the line
+    /// right after, so a crossing reported within `WAKE_REARM_MS` of that is the same one.
+    last_wake_ms: Option<u64>,
 }
 
 impl Brain {
@@ -260,6 +299,9 @@ impl Brain {
             previous: None,
             perches: Vec::new(),
             recent_pokes: Vec::new(),
+            last_said_ms: None,
+            last_lines: BTreeMap::new(),
+            last_wake_ms: None,
         };
         let first = brain.choose_next(0, start_x);
         (brain, vec![first])
@@ -294,6 +336,9 @@ impl Brain {
             previous: snapshot.previous,
             perches: Vec::new(),
             recent_pokes: snapshot.recent_pokes,
+            last_said_ms: snapshot.last_said_ms,
+            last_lines: snapshot.last_lines,
+            last_wake_ms: None,
         })
     }
 
@@ -316,7 +361,13 @@ impl Brain {
         let _ = self.sim.advance(&contexts, away_ms);
         self.perches.clear();
         let now = self.now_ms();
-        self.choose_next(now, x)
+        let event = self.choose_next_inner(now, x);
+        // After a real absence she greets the user.
+        if away_ms >= GREETING_AFTER_MS {
+            return self.speak(now, "resume", event);
+        }
+        let trigger = format!("start.{}", event.activity);
+        self.speak(now, &trigger, event)
     }
 
     pub fn snapshot(&self) -> BrainSnapshot {
@@ -327,6 +378,8 @@ impl Brain {
             current: self.current.clone(),
             previous: self.previous,
             recent_pokes: self.recent_pokes.clone(),
+            last_said_ms: self.last_said_ms,
+            last_lines: self.last_lines.clone(),
         }
     }
 
@@ -420,6 +473,7 @@ impl Brain {
             }
             self.run_sim_until(step_to);
             if woken {
+                self.last_wake_ms = Some(step_to);
                 let x = self.position_at(step_to);
                 events.push(self.choose_next(step_to, x));
             } else if step_to == self.current.ends_ms {
@@ -610,6 +664,41 @@ impl Brain {
     /// Carries out one rung of a reaction: the emotions change, and she either stays and reacts or runs for the
     /// edge. While she sits on a window only the emotions change (she does not get up).
     fn react(&mut self, now_ms: u64, def: &ReactionDef) -> Option<Event> {
+        let event = self.react_inner(now_ms, def)?;
+        Some(self.speak(now_ms, &format!("react.{}", def.kind), event))
+    }
+
+    /// Maybe gives `event` a line of speech from the phrase bank for `trigger`. Rolls the dice and picks the line
+    /// only when the bank has the trigger, so a character without speech behaves exactly as before.
+    fn speak(&mut self, now_ms: u64, trigger: &str, mut event: Event) -> Event {
+        let Some(t) = self.activities.speech.triggers.get(trigger).cloned() else {
+            return event;
+        };
+        let gap_ms = (self.activities.speech.min_gap_seconds * 1000.0) as u64;
+        if t.respect_gap
+            && self
+                .last_said_ms
+                .is_some_and(|last| now_ms.saturating_sub(last) < gap_ms)
+        {
+            return event;
+        }
+        if t.chance < 1.0 && self.rng.next_f64() >= t.chance {
+            return event;
+        }
+        let n = t.lines.len();
+        let mut pick = ((self.rng.next_f64() * n as f64) as usize).min(n - 1);
+        if n > 1 && self.last_lines.get(trigger) == Some(&pick) {
+            pick = (pick + 1) % n;
+        }
+        self.last_lines.insert(trigger.to_string(), pick);
+        self.last_said_ms = Some(now_ms);
+        let text = t.lines[pick].clone();
+        let duration_ms = (1800 + 60 * text.chars().count() as u64).min(6000);
+        event.say = Some(Say { text, duration_ms });
+        event
+    }
+
+    fn react_inner(&mut self, now_ms: u64, def: &ReactionDef) -> Option<Event> {
         for (emotion, delta) in &def.emotions {
             // Names were checked against the simulation profile when the profile was loaded.
             let _ = self.sim.nudge_emotion(emotion, *delta);
@@ -629,6 +718,159 @@ impl Brain {
             duration_ms,
         };
         Some(self.set_current(Doing::Reacting, now_ms, now_ms + duration_ms, directive))
+    }
+
+    /// How she is, in plain words, for the AI's prompt: what she is doing and the feelings that stand out.
+    /// Neither the brain nor the sim depends on the AI; this only produces text.
+    pub fn chat_moment(&self) -> (String, Vec<String>) {
+        let doing = if self.is_asleep() {
+            "asleep, and has just been woken by the user talking to her".to_string()
+        } else {
+            match self.current.doing {
+                Doing::Held => "being held up in the air by the user".to_string(),
+                Doing::Falling => "falling through the air".to_string(),
+                Doing::Hidden => "hiding at the edge of the screen".to_string(),
+                Doing::Perched => "sitting on the title bar of a window".to_string(),
+                Doing::Fleeing(_) | Doing::Retreating { .. } => {
+                    "running to hide at the edge of the screen".to_string()
+                }
+                Doing::Reacting => "reacting to something".to_string(),
+                Doing::Activity(i) => match self.activities.activities[i].kind {
+                    ActivityKind::Idle => "standing around".to_string(),
+                    ActivityKind::Wander => "wandering along the bottom of the screen".to_string(),
+                    ActivityKind::Rest => "resting on the floor".to_string(),
+                    ActivityKind::Sleep => "asleep".to_string(),
+                    ActivityKind::Hideaway => "hiding at the edge of the screen".to_string(),
+                },
+            }
+        };
+        let state = self.sim.state();
+        let level = |name: &str| {
+            state
+                .needs
+                .get(name)
+                .or_else(|| state.emotions.get(name))
+                .copied()
+        };
+        let feelings = self
+            .activities
+            .speech
+            .conversation
+            .feelings
+            .iter()
+            .filter(|f| {
+                conversation::Condition::parse(&f.when).is_some_and(|c| c.holds(level(&c.name)))
+            })
+            .map(|f| f.text.clone())
+            .collect();
+        (doing, feelings)
+    }
+
+    /// The user typed to her and she answers from her authored lines. See `chat_with`.
+    pub fn chat(&mut self, now_ms: u64, text: &str) -> Option<ChatTurn> {
+        self.chat_with(now_ms, text, None)
+    }
+
+    /// The user typed to her. Returns her reply and the event that shows it (as a subtitle, with a talking look when
+    /// she is free to turn to the user), or `None` when the character has no conversation lines.
+    ///
+    /// `ai_reply` is an answer already written by an AI provider. It takes the place of the authored line; everything
+    /// else (what talking does to her, waking her, the talking pose) is the same either way.
+    pub fn chat_with(
+        &mut self,
+        now_ms: u64,
+        text: &str,
+        ai_reply: Option<String>,
+    ) -> Option<ChatTurn> {
+        self.advance_to(now_ms);
+        let conv = self.activities.speech.conversation.clone();
+        if conv.fallback.is_empty() {
+            return None;
+        }
+        let was_asleep = self.is_asleep();
+        let intent = conversation::match_intent(text, &conv.intents);
+
+        let reply = if let Some(ai) = ai_reply.filter(|t| !t.trim().is_empty()) {
+            ai
+        } else {
+            // Which lines to choose from.
+            let (key, lines): (String, &Vec<String>) = if was_asleep && !conv.asleep.is_empty() {
+                ("chat.asleep".to_string(), &conv.asleep)
+            } else if let Some(intent) = intent {
+                let state = self.sim.state();
+                let level = |name: &str| {
+                    state
+                        .needs
+                        .get(name)
+                        .or_else(|| state.emotions.get(name))
+                        .copied()
+                };
+                let mood = intent.moods.iter().find(|m| {
+                    conversation::Condition::parse(&m.when).is_some_and(|c| c.holds(level(&c.name)))
+                });
+                (
+                    format!("chat.{}", intent.id),
+                    mood.map_or(&intent.lines, |m| &m.lines),
+                )
+            } else {
+                ("chat.fallback".to_string(), &conv.fallback)
+            };
+            let n = lines.len();
+            let mut pick = ((self.rng.next_f64() * n as f64) as usize).min(n - 1);
+            if n > 1 && self.last_lines.get(&key) == Some(&pick) {
+                pick = (pick + 1) % n;
+            }
+            self.last_lines.insert(key, pick);
+            lines[pick].clone()
+        };
+
+        // Talking to her matters to her.
+        for (need, delta) in &conv.effects.needs {
+            let _ = self.sim.nudge_need(need, *delta);
+        }
+        let emotions = conv
+            .effects
+            .emotions
+            .iter()
+            .chain(intent.iter().flat_map(|i| i.emotions.iter()));
+        for (emotion, delta) in emotions {
+            let _ = self.sim.nudge_emotion(emotion, *delta);
+        }
+
+        self.last_said_ms = Some(now_ms);
+        let duration_ms = (1800 + 60 * reply.chars().count() as u64).min(8000);
+        let say = Say {
+            text: reply.clone(),
+            duration_ms,
+        };
+        let wake = self.activities.reactions.wake.clone();
+        let talk = self.activities.reactions.talk.clone();
+        let free = matches!(self.current.doing, Doing::Activity(_) | Doing::Reacting);
+        let mut event = if was_asleep && wake.is_some() {
+            wake.and_then(|def| self.react_inner(now_ms, &def))
+        } else if free && let Some(def) = talk {
+            for (emotion, delta) in &def.emotions {
+                let _ = self.sim.nudge_emotion(emotion, *delta);
+            }
+            let directive = Directive::React {
+                x: self.position_at(now_ms),
+                kind: def.kind.clone(),
+                start_ms: now_ms,
+                duration_ms,
+            };
+            Some(self.set_current(Doing::Reacting, now_ms, now_ms + duration_ms, directive))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| Event {
+            // She is busy being held, hiding or sitting on a window: she answers where she is.
+            at_ms: now_ms,
+            activity: self.activity_id().to_string(),
+            directive: self.current.directive.clone(),
+            say: None,
+        });
+        event.say = Some(say);
+        Some(ChatTurn { reply, event })
     }
 
     /// Runs to the nearer end of the floor and out of sight; arriving there she is hiding.
@@ -712,13 +954,25 @@ impl Brain {
                 until_ms - now,
             )
             .into_iter()
-            .filter(|c| c.at_ms > now && self.activities.wakes(c))
+            .filter(|c| {
+                c.at_ms > now
+                    && self
+                        .last_wake_ms
+                        .is_none_or(|w| c.at_ms > w + WAKE_REARM_MS)
+                    && self.activities.wakes(c)
+            })
             .map(|c| c.at_ms)
             .min()
     }
 
     /// Picks the next activity at `now_ms`, standing at `x`, and makes it current.
     fn choose_next(&mut self, now_ms: u64, x: f64) -> Event {
+        let event = self.choose_next_inner(now_ms, x);
+        let trigger = format!("start.{}", event.activity);
+        self.speak(now_ms, &trigger, event)
+    }
+
+    fn choose_next_inner(&mut self, now_ms: u64, x: f64) -> Event {
         let acts = &self.activities.activities;
         let needs = &self.sim.state().needs;
 
@@ -856,6 +1110,7 @@ impl Brain {
             at_ms: now_ms,
             activity: self.activity_id().to_string(),
             directive,
+            say: None,
         }
     }
 
@@ -933,6 +1188,11 @@ impl Brain {
 
     /// Comes out of hiding: walks in from the edge. Uses the first wander activity's speed.
     fn emerge(&mut self, now_ms: u64, side: Side, from_x: f64) -> Event {
+        let event = self.emerge_inner(now_ms, side, from_x);
+        self.speak(now_ms, "emerge", event)
+    }
+
+    fn emerge_inner(&mut self, now_ms: u64, side: Side, from_x: f64) -> Event {
         let wander = self
             .activities
             .activities

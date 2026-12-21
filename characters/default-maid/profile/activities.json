@@ -211,12 +211,402 @@
           "embarrassment": 0.15
         }
       }
-    ]
+    ],
+    "talk": {
+      "kind": "talk",
+      "seconds": 2.0,
+      "emotions": {
+        "interest": 0.05
+      }
+    }
   },
   "wakeOn": [
     "energy.low:down",
     "energy.critical:down",
     "energy.restored:up",
     "boredom.high:up"
-  ]
+  ],
+  "speech": {
+    "minGapSeconds": 300,
+    "triggers": {
+      "react.notice": {
+        "chance": 0.6,
+        "respectGap": false,
+        "lines": [
+          "Oh? Yes?",
+          "Hm? Did you need something?",
+          "Oh! Hello."
+        ]
+      },
+      "react.huff": {
+        "respectGap": false,
+        "lines": [
+          "Hmph.",
+          "Please don't poke me.",
+          "That's the second time."
+        ]
+      },
+      "react.annoyed": {
+        "respectGap": false,
+        "lines": [
+          "I'm trying to concentrate!",
+          "Stop that, please.",
+          "Really, now."
+        ]
+      },
+      "react.upset": {
+        "respectGap": false,
+        "lines": [
+          "That's enough! I'm leaving!",
+          "I need a moment alone."
+        ]
+      },
+      "react.happy": {
+        "respectGap": false,
+        "lines": [
+          "Hehe, that's nice.",
+          "Mm... thank you.",
+          "That feels lovely."
+        ]
+      },
+      "react.groggy": {
+        "respectGap": false,
+        "lines": [
+          "Mmn... five more minutes...",
+          "Huh? I was awake. Truly.",
+          "Oh... I dozed off."
+        ]
+      },
+      "react.startled": {
+        "respectGap": false,
+        "lines": [
+          "Eek!",
+          "Whoa!",
+          "Oh my!"
+        ]
+      },
+      "react.dizzy": {
+        "respectGap": false,
+        "lines": [
+          "Everything is spinning...",
+          "Oof... please set me down gently.",
+          "Ow... my head."
+        ]
+      },
+      "start.rest": {
+        "chance": 0.1,
+        "lines": [
+          "I'll just sit for a bit.",
+          "A little rest, then.",
+          "Ahh, a quiet moment."
+        ]
+      },
+      "start.sleep": {
+        "chance": 0.9,
+        "lines": [
+          "I'm so sleepy... good night.",
+          "Just a short nap...",
+          "Mm... zzz..."
+        ]
+      },
+      "start.hideaway": {
+        "chance": 0.7,
+        "lines": [
+          "I'll be back in a little while.",
+          "I need some quiet time.",
+          "Excuse me for a moment."
+        ]
+      },
+      "start.wander": {
+        "chance": 0.03,
+        "lines": [
+          "Let me see what's around.",
+          "A little walk, I think.",
+          "La la la..."
+        ]
+      },
+      "emerge": {
+        "chance": 0.8,
+        "lines": [
+          "I'm back!",
+          "Hello again.",
+          "Sorry for disappearing."
+        ]
+      },
+      "resume": {
+        "respectGap": false,
+        "lines": [
+          "Welcome back! I missed you.",
+          "You're here! I was beginning to wonder.",
+          "Oh, hello! There you are."
+        ]
+      }
+    },
+    "conversation": {
+      "fallback": [
+        "I'm not sure I follow, but I like hearing you.",
+        "Hmm, tell me more?",
+        "I don't quite understand that yet. Please be patient with me.",
+        "Mm-hm. Go on."
+      ],
+      "asleep": [
+        "Mmn... huh? Oh... you were talking to me.",
+        "Hm? I was only resting my eyes."
+      ],
+      "effects": {
+        "needs": {
+          "social_desire": -0.15,
+          "boredom": -0.1
+        },
+        "emotions": {
+          "happiness": 0.03
+        }
+      },
+      "intents": [
+        {
+          "id": "greeting",
+          "keywords": [
+            "hello",
+            "hi",
+            "hey",
+            "good morning",
+            "good evening",
+            "good afternoon",
+            "hiya"
+          ],
+          "moods": [
+            {
+              "when": "energy<0.3",
+              "lines": [
+                "Hello... sorry, I'm a little sleepy.",
+                "Oh, hi. I'm rather tired, but I'm glad you're here."
+              ]
+            },
+            {
+              "when": "frustration>0.4",
+              "lines": [
+                "Hello. Please don't poke me today.",
+                "Oh. Hello. I'm a little cross, but it's not you."
+              ]
+            }
+          ],
+          "lines": [
+            "Hello! It's nice to see you.",
+            "Hi there!",
+            "Hello, I'm glad you stopped by."
+          ]
+        },
+        {
+          "id": "how_are_you",
+          "keywords": [
+            "how are you",
+            "how are you doing",
+            "how do you feel",
+            "how's it going",
+            "hows it going",
+            "are you ok",
+            "are you okay",
+            "you ok"
+          ],
+          "moods": [
+            {
+              "when": "energy<0.25",
+              "lines": [
+                "Very sleepy, honestly. I may need a nap soon.",
+                "Tired. It's been a long day for me."
+              ]
+            },
+            {
+              "when": "frustration>0.4",
+              "lines": [
+                "A bit annoyed, to be honest. Someone kept poking me.",
+                "Not my best. I'm a little grumpy."
+              ]
+            },
+            {
+              "when": "boredom>0.6",
+              "lines": [
+                "A bit bored, actually. Talk to me?",
+                "Restless. I'd love something to do."
+              ]
+            },
+            {
+              "when": "social_desire>0.7",
+              "lines": [
+                "Lonely, a little. I'm happy you asked.",
+                "I was hoping you'd come and talk to me."
+              ]
+            },
+            {
+              "when": "happiness>0.6",
+              "lines": [
+                "I'm doing very well, thank you!",
+                "Happy! Especially now."
+              ]
+            }
+          ],
+          "lines": [
+            "I'm alright, thank you for asking.",
+            "Quite well. And you?",
+            "Calm and comfortable."
+          ]
+        },
+        {
+          "id": "thanks",
+          "keywords": [
+            "thanks",
+            "thank you",
+            "thx",
+            "cheers"
+          ],
+          "emotions": {
+            "happiness": 0.04
+          },
+          "lines": [
+            "You're very welcome.",
+            "Of course. It's my pleasure.",
+            "Anytime."
+          ]
+        },
+        {
+          "id": "name",
+          "keywords": [
+            "your name",
+            "who are you",
+            "what are you"
+          ],
+          "lines": [
+            "I'm your desktop companion. I live here, on your screen.",
+            "I'm the one who lives on your desktop. We're still getting to know each other."
+          ]
+        },
+        {
+          "id": "love",
+          "keywords": [
+            "i love you",
+            "love you",
+            "you're cute",
+            "youre cute",
+            "you are cute",
+            "good girl",
+            "you're nice",
+            "you are nice"
+          ],
+          "emotions": {
+            "happiness": 0.08,
+            "embarrassment": 0.1
+          },
+          "lines": [
+            "O-oh! You can't just say that so suddenly.",
+            "Hehe... thank you. That makes me happy.",
+            "My face feels warm now..."
+          ]
+        },
+        {
+          "id": "sorry",
+          "keywords": [
+            "sorry",
+            "i apologize",
+            "my bad",
+            "forgive me"
+          ],
+          "emotions": {
+            "frustration": -0.2
+          },
+          "lines": [
+            "It's all right. I forgive you.",
+            "Thank you for saying so. It's forgotten.",
+            "Apology accepted."
+          ]
+        },
+        {
+          "id": "tired",
+          "keywords": [
+            "i'm tired",
+            "im tired",
+            "i am tired",
+            "so tired",
+            "exhausted"
+          ],
+          "lines": [
+            "You should rest too, you know.",
+            "Take a break. I'll keep an eye on things here.",
+            "Please don't overwork yourself."
+          ]
+        },
+        {
+          "id": "bored",
+          "keywords": [
+            "i'm bored",
+            "im bored",
+            "i am bored",
+            "bored"
+          ],
+          "lines": [
+            "Then let's chat for a bit.",
+            "Bored? Me too, sometimes. Shall I wander about for you?"
+          ]
+        },
+        {
+          "id": "bye",
+          "keywords": [
+            "bye",
+            "goodbye",
+            "good night",
+            "goodnight",
+            "see you",
+            "see you later",
+            "talk later"
+          ],
+          "lines": [
+            "Goodbye! I'll be right here.",
+            "Good night. I'll be here when you're back.",
+            "See you soon."
+          ]
+        },
+        {
+          "id": "help",
+          "keywords": [
+            "help",
+            "what can you do",
+            "what can i do"
+          ],
+          "lines": [
+            "You can drag me around, pat my head, or just talk to me. I'll do my own thing too.",
+            "Poke me, pat me, or say hello. I'm still learning to do more."
+          ]
+        }
+      ],
+      "feelings": [
+        {
+          "when": "energy<0.2",
+          "text": "very sleepy"
+        },
+        {
+          "when": "social_desire>0.7",
+          "text": "a bit lonely"
+        },
+        {
+          "when": "boredom>0.6",
+          "text": "bored"
+        },
+        {
+          "when": "frustration>0.4",
+          "text": "somewhat annoyed"
+        },
+        {
+          "when": "happiness>0.6",
+          "text": "happy"
+        },
+        {
+          "when": "embarrassment>0.4",
+          "text": "embarrassed"
+        },
+        {
+          "when": "interest>0.5",
+          "text": "curious"
+        }
+      ]
+    }
+  }
 }

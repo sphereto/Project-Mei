@@ -5,6 +5,7 @@ import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
 import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Perch, type Pose } from "./locomotion";
 import { PatDetector } from "./pat";
+import { SubtitleView } from "./subtitle";
 import { NEUTRAL, emoteFor } from "./reactions";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
@@ -68,6 +69,7 @@ export class Stage {
   private readonly pitch = new Smoothed();
   private readonly lookTarget = new THREE.Vector3();
   private readonly body = new BodyClock();
+  private readonly subtitles: SubtitleView;
   private readonly turn = new Smoothed();
   private readonly walkBlend = new Smoothed();
   private walkDistanceM = 0;
@@ -138,7 +140,14 @@ export class Stage {
       window.setTimeout(resolve, 3000);
     });
     options.host.onCursor((p) => (this.cursor = p));
-    options.host.onEngineEvent((event) => this.body.apply(event));
+    this.subtitles = new SubtitleView(this.scene);
+    options.host.onEngineEvent((event) => {
+      this.body.apply(event);
+      if (event.say) {
+        this.options.host.log(`says: ${event.say.text}`);
+        this.subtitles.show(event.say.text, event.say.durationMs, performance.now());
+      }
+    });
     if (options.floorMarginPx) this.floorMargin = options.floorMarginPx;
     options.host.onSurfaces((perches) => (this.surfaces = perches));
     options.canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e));
@@ -408,6 +417,8 @@ export class Stage {
     if (this.pats.update(now, this.cursor, distance < PAT_RADIUS_PX, pattable)) {
       this.options.host.bodyEvent({ type: "pat" });
     }
+
+    this.subtitles.update(now, dt, head, { width: this.width, height: this.height });
 
     const target = gazeToward(head, this.cursor);
     // The body has turned; the head only needs to cover what is left of the way to the pointer.

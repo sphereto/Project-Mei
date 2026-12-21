@@ -20,6 +20,13 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# The Mozilla root-certificate lists that the TLS library carries are data, published under the permissive
+# CDLA-Permissive-2.0. Allowed for these two crates only, not for everything (added in Slice 4d with the egress crate).
+exceptions = [
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
+
 # Our own crates have no license yet (all rights reserved, ADR-0026), and they set `publish = false`.
 # Without this, cargo-deny reports each of them as "unlicensed" and the deny job fails.
 [licenses.private]

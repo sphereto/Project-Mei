@@ -6,8 +6,18 @@
 //! deadline", so it wakes up exactly when something changes or when the Stage asks for something.
 
 use brain::life::{self, Loaded};
-use brain::{ActivitiesProfile, BodyView, Brain, Floor, Perch};
+use brain::{ActivitiesProfile, BodyView, Brain, Event, Floor, Perch};
+use provider::ai::{Ai, Begin};
+use provider::budget::{Budget, BudgetConfig, Status};
+use provider::http::HttpProvider;
+use provider::mock::MockProvider;
+use provider::prompt::{Moment, Persona};
+use provider::settings::Settings;
+use provider::setup::{self, Setup};
+use provider::{Provider, ProviderError, Reply, Request};
+use serde::Serialize;
 use sim::SimProfile;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +57,21 @@ enum Command {
     Shutdown {
         reply: Sender<()>,
     },
+    /// The user typed something to her in the chat window. The answer arrives as a `said` event.
+    Chat {
+        text: String,
+    },
+    /// The AI worker finished a question (successfully or not).
+    ChatReply {
+        user: String,
+        result: Result<Reply, ProviderError>,
+    },
+    /// The AI settings changed: build the provider again.
+    Reconfigure,
+    /// The chat window wants to show the AI state and the budget meter.
+    AiStatus {
+        reply: Sender<AiView>,
+    },
     /// A Stage came up (or was resized) and reports how much floor it has. Answer with where she is.
     Attach {
         floor: Floor,
@@ -77,6 +102,32 @@ impl EngineHandle {
         self.commands
             .send(Command::Body(event))
             .map_err(|_| "the engine has stopped".to_string())
+    }
+
+    /// Passes on something the user said to her. Does not wait: her answer arrives as a `said` event
+    /// (and, when she has a body, as an `engine-event` with the same text as a subtitle).
+    pub fn chat(&self, text: String) -> Result<(), String> {
+        self.commands
+            .send(Command::Chat { text })
+            .map_err(|_| "the engine has stopped".to_string())
+    }
+
+    /// Tells the engine to rebuild its AI from the current settings. Does not wait.
+    pub fn reconfigure(&self) -> Result<(), String> {
+        self.commands
+            .send(Command::Reconfigure)
+            .map_err(|_| "the engine has stopped".to_string())
+    }
+
+    /// What the budget meter shows. Blocks for a moment while the engine thread answers.
+    pub fn ai_status(&self) -> Result<AiView, String> {
+        let (reply, answer) = mpsc::channel();
+        self.commands
+            .send(Command::AiStatus { reply })
+            .map_err(|_| "the engine has stopped".to_string())?;
+        answer
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "the engine did not answer".to_string())
     }
 
     /// Saves her life and waits (briefly) until that is done. Called when the program quits.
@@ -114,18 +165,42 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
     } else {
         life_path(&app)
     };
+    // The spend ledger sits next to her life and follows the same rule.
+    let budget_path = life_path.as_ref().map(|p| p.with_file_name("budget.json"));
+    let settings_file = settings_path(&app, fixed_seed.is_some());
     // Until a Stage reports the real screen, assume a common one. The first attach replaces it.
     let floor = Floor::new(0.0, 1600.0);
     let (mut brain, base_ms) =
         start_brain(&sim_profile, &activities, seed, floor, life_path.as_deref());
     let persist = life_path.map(|path| Persist { path, activities });
     let (commands, inbox) = mpsc::channel();
+    // Building the AI again (after the settings changed) must give the same result as the first time, so the
+    // engine thread is handed this recipe instead of a finished AI only.
+    let rebuild: Rebuild = {
+        let commands = commands.clone();
+        let settings_file = settings_file.clone();
+        Box::new(move || {
+            let vars = current_settings(settings_file.as_deref());
+            build_ai(&commands, budget_path.as_deref(), &vars)
+        })
+    };
+    app.manage(SettingsFile(settings_file));
     let fast_surfaces = Arc::new(AtomicBool::new(false));
     let fast_for_thread = fast_surfaces.clone();
 
     thread::Builder::new()
         .name("engine".into())
-        .spawn(move || run(&mut brain, &inbox, &app, &fast_for_thread, base_ms, persist))
+        .spawn(move || {
+            run(
+                &mut brain,
+                &inbox,
+                &app,
+                &fast_for_thread,
+                base_ms,
+                persist,
+                &rebuild,
+            )
+        })
         .map_err(|e| e.to_string())?;
     if crate::logging() {
         eprintln!("[engine] started (seed {seed})");
@@ -134,6 +209,167 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
         commands,
         fast_surfaces,
     })
+}
+
+const PERSONA_JSON: &str = include_str!("../../../../characters/default-maid/profile/persona.json");
+
+/// Everything the engine thread needs to use an AI provider: the decision logic, the worker's mailbox and where the
+/// ledger is saved.
+struct AiState {
+    ai: Ai,
+    jobs: Sender<Request>,
+    budget_path: Option<PathBuf>,
+}
+
+/// What the chat window's footer shows.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiView {
+    /// False when no provider is configured: she answers from her own lines only.
+    enabled: bool,
+    provider: String,
+    status: Option<Status>,
+}
+
+type Rebuild = Box<dyn Fn() -> Option<AiState> + Send>;
+
+/// Where `settings.json` lives (if anywhere), for the settings commands.
+pub struct SettingsFile(pub Option<PathBuf>);
+
+/// Every `COMPANION_*` setting in force: the saved settings (with the key from the secret store), overridden by
+/// environment variables of the same names (handy for development; they win so a test run is predictable).
+pub fn current_settings(path: Option<&std::path::Path>) -> HashMap<String, String> {
+    let settings = path.map(Settings::load).unwrap_or_default();
+    let key = platform_win::credential::read(provider::settings::KEY_NAME)
+        .ok()
+        .flatten();
+    let mut vars = settings.to_vars(key.as_deref());
+    for (name, value) in std::env::vars() {
+        if name.starts_with("COMPANION_") {
+            vars.insert(name, value);
+        }
+    }
+    vars
+}
+
+/// Sets up the provider from the settings (see `provider::setup`: `COMPANION_PROVIDER` and friends). A mistake in the
+/// settings is reported and she carries on with her own words, never a crash.
+fn build_ai(
+    commands: &Sender<Command>,
+    budget_path: Option<&std::path::Path>,
+    vars: &HashMap<String, String>,
+) -> Option<AiState> {
+    let setup = match setup::from_lookup(&|name| vars.get(name).cloned()) {
+        Ok(Setup::Off) => return None,
+        Ok(setup) => setup,
+        Err(e) => {
+            eprintln!("warning: AI settings: {e}; she will use her own words only");
+            return None;
+        }
+    };
+    let mut provider: Box<dyn Provider> = match setup {
+        Setup::Off => return None,
+        Setup::Mock(mode) => Box::new(MockProvider::from_mode(&mode)?),
+        Setup::Http(config) => match HttpProvider::new(config, egress::net::UreqTransport::new()) {
+            Ok(p) => Box::new(p),
+            Err(e) => {
+                eprintln!("warning: AI settings: {e}; she will use her own words only");
+                return None;
+            }
+        },
+    };
+    let mode = provider.name().to_string();
+    let persona = match Persona::from_json(PERSONA_JSON) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("warning: {e}; she will use her own words only");
+            return None;
+        }
+    };
+    let mut config = BudgetConfig::default();
+    if let Some(cap) = vars
+        .get("COMPANION_BUDGET_USD")
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        config.monthly_cap_usd = cap;
+    }
+    let budget = match budget_path {
+        Some(path) => Budget::load(path, config),
+        None => Budget::new(config),
+    };
+    let ai = Ai::new(provider.name(), provider.prices(), persona, budget);
+    // The worker: provider calls block (a network call would take seconds), so they happen here, never on the
+    // engine thread. It answers by sending a command back.
+    let (jobs, requests) = mpsc::channel::<Request>();
+    let reply_to = commands.clone();
+    let worker = thread::Builder::new()
+        .name("ai-worker".into())
+        .spawn(move || {
+            while let Ok(request) = requests.recv() {
+                let result = provider.complete(&request);
+                let user = request.user;
+                if reply_to.send(Command::ChatReply { user, result }).is_err() {
+                    return; // the engine has stopped
+                }
+            }
+        });
+    if let Err(e) = worker {
+        eprintln!("warning: could not start the AI worker ({e}); she will use her own words only");
+        return None;
+    }
+    if crate::logging() {
+        eprintln!("[engine] AI provider: {mode}");
+    }
+    Some(AiState {
+        ai,
+        jobs,
+        budget_path: budget_path.map(PathBuf::from),
+    })
+}
+
+/// She answers the user: with `ai_text` if the AI gave a usable one, otherwise from her own lines.
+fn answer(
+    brain: &mut Brain,
+    app: &AppHandle,
+    ai: &mut Option<AiState>,
+    user: &str,
+    ai_text: Option<String>,
+    now: u64,
+) {
+    let from_ai = ai_text.is_some();
+    if let Some(turn) = brain.chat_with(now, user, ai_text) {
+        if crate::logging() {
+            eprintln!(
+                "[engine] you said {user:?}: {} -> {:?}{}{}",
+                turn.event.activity,
+                turn.event.directive,
+                say_for_log(&turn.event),
+                if from_ai { " (AI)" } else { "" }
+            );
+        }
+        if let Some(state) = ai.as_mut() {
+            state.ai.remember(user, &turn.reply);
+        }
+        let _ = announce(app, turn.event);
+    }
+    // The footer of the chat window shows the meter; tell it to look again.
+    let _ = app.emit("ai-changed", ());
+}
+
+fn save_budget(state: &AiState) {
+    if let Some(path) = &state.budget_path
+        && let Err(e) = state.ai.budget().save(path)
+    {
+        eprintln!("warning: could not save the AI budget: {e}");
+    }
+}
+
+/// ` says "..."` for the log when the event has speech, otherwise nothing.
+fn say_for_log(event: &brain::Event) -> String {
+    event
+        .say
+        .as_ref()
+        .map_or(String::new(), |s| format!(" says \"{}\"", s.text))
 }
 
 fn clock_seed() -> u64 {
@@ -153,18 +389,30 @@ struct Persist {
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 
 /// `COMPANION_DATA_DIR` if set (for tests), otherwise the program's own data folder.
-fn life_path(app: &AppHandle) -> Option<PathBuf> {
-    let dir = match std::env::var_os("COMPANION_DATA_DIR") {
-        Some(dir) => PathBuf::from(dir),
+pub fn data_dir(app: &AppHandle) -> Option<PathBuf> {
+    match std::env::var_os("COMPANION_DATA_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
         None => match app.path().app_data_dir() {
-            Ok(dir) => dir,
+            Ok(dir) => Some(dir),
             Err(e) => {
                 eprintln!("warning: no folder to save her life in ({e}); she will not remember");
-                return None;
+                None
             }
         },
-    };
-    Some(dir.join("life.json"))
+    }
+}
+
+fn life_path(app: &AppHandle) -> Option<PathBuf> {
+    data_dir(app).map(|dir| dir.join("life.json"))
+}
+
+/// Where the AI settings are kept. A development run with a fixed seed has none unless `COMPANION_DATA_DIR` says
+/// where to put it, so test runs never read or change the settings of the real installation.
+fn settings_path(app: &AppHandle, seeded: bool) -> Option<PathBuf> {
+    if seeded && std::env::var_os("COMPANION_DATA_DIR").is_none() {
+        return None;
+    }
+    data_dir(app).map(|dir| dir.join("settings.json"))
 }
 
 fn unix_ms() -> u64 {
@@ -218,6 +466,25 @@ fn save_life(brain: &Brain, persist: &Option<Persist>) {
     }
 }
 
+/// What she says, for the chat window. Sent to every window, so it works whether or not the Stage exists.
+#[derive(Serialize, Clone)]
+struct Said {
+    text: String,
+}
+
+/// Sends an event to the Stage, and her words (if any) to the chat window.
+fn announce(app: &AppHandle, event: Event) -> Result<(), tauri::Error> {
+    if let Some(say) = &event.say {
+        let _ = app.emit(
+            "said",
+            Said {
+                text: say.text.clone(),
+            },
+        );
+    }
+    app.emit("engine-event", event)
+}
+
 fn run(
     brain: &mut Brain,
     inbox: &Receiver<Command>,
@@ -225,7 +492,9 @@ fn run(
     fast_surfaces: &AtomicBool,
     base_ms: u64,
     persist: Option<Persist>,
+    rebuild: &Rebuild,
 ) {
+    let mut ai = rebuild();
     // Engine time is her age in milliseconds: where the saved life left off, plus time since this start.
     let started = Instant::now();
     let now_ms = || base_ms + u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX / 2);
@@ -249,10 +518,15 @@ fn run(
         // Whatever woke us, first catch up to the present and tell the Stage what she started doing meanwhile.
         for event in brain.advance_to(now_ms()) {
             if crate::logging() {
-                eprintln!("[engine] {} -> {:?}", event.activity, event.directive);
+                eprintln!(
+                    "[engine] {} -> {:?}{}",
+                    event.activity,
+                    event.directive,
+                    say_for_log(&event)
+                );
             }
             // With no Stage window this goes nowhere, which is fine: the next attach reports the current state.
-            let _ = app.emit("engine-event", event);
+            let _ = announce(app, event);
         }
 
         if let Some(Command::Shutdown { reply }) = command {
@@ -272,12 +546,87 @@ fn run(
             if let Some(event) = event {
                 if crate::logging() {
                     eprintln!(
-                        "[engine] {body:?}: {} -> {:?}",
-                        event.activity, event.directive
+                        "[engine] {body:?}: {} -> {:?}{}",
+                        event.activity,
+                        event.directive,
+                        say_for_log(&event)
                     );
                 }
-                let _ = app.emit("engine-event", event);
+                let _ = announce(app, event);
             }
+        } else if let Some(Command::Chat { text }) = command {
+            let now = now_ms();
+            let mut asked = false;
+            if let Some(state) = ai.as_mut() {
+                let (doing, feelings) = brain.chat_moment();
+                match state
+                    .ai
+                    .begin(&Moment { doing, feelings }, &text, now, unix_ms())
+                {
+                    Begin::Ask(request) => {
+                        if state.jobs.send(request).is_ok() {
+                            asked = true;
+                        } else {
+                            // The worker is gone; count it as a failure so she backs off.
+                            let error = ProviderError::Unavailable {
+                                message: "the AI worker stopped".into(),
+                            };
+                            state.ai.finish(Err(error), now, unix_ms());
+                        }
+                    }
+                    Begin::Skip(why) => {
+                        if crate::logging() {
+                            eprintln!("[engine] not asking the AI ({why:?}); using her own words");
+                        }
+                    }
+                }
+            }
+            if !asked {
+                answer(brain, app, &mut ai, &text, None, now);
+            }
+        } else if let Some(Command::ChatReply { user, result }) = command {
+            let now = now_ms();
+            let mut text = None;
+            if let Some(state) = ai.as_mut() {
+                let done = state.ai.finish(result, now, unix_ms());
+                if crate::logging() {
+                    if let Some(error) = &done.error {
+                        eprintln!("[engine] the AI did not answer: {error}");
+                    }
+                    if let Some(warning) = done.warning {
+                        eprintln!("[engine] budget warning: {warning:?}");
+                    }
+                }
+                text = done.text;
+                save_budget(state);
+            }
+            answer(brain, app, &mut ai, &user, text, now);
+        } else if let Some(Command::Reconfigure) = command {
+            // The old worker ends by itself when its mailbox is dropped with the old state. An answer it was still
+            // working on arrives as a reply to a question the new state never asked, which is harmless.
+            ai = rebuild();
+            if crate::logging() {
+                eprintln!(
+                    "[engine] AI settings changed: {}",
+                    ai.as_ref()
+                        .map_or("no AI", |state| state.ai.provider_name())
+                );
+            }
+            let _ = app.emit("ai-changed", ());
+        } else if let Some(Command::AiStatus { reply }) = command {
+            let view = match ai.as_mut() {
+                Some(state) => AiView {
+                    enabled: true,
+                    provider: state.ai.provider_name().to_string(),
+                    status: Some(state.ai.status(unix_ms())),
+                },
+                None => AiView {
+                    enabled: false,
+                    provider: String::new(),
+                    status: None,
+                },
+            };
+            let _ = reply.send(view);
         } else if let Some(Command::Surfaces(perches)) = command {
             for event in brain.set_surfaces(now_ms(), perches) {
                 if crate::logging() {
@@ -286,20 +635,20 @@ fn run(
                         event.activity, event.directive
                     );
                 }
-                let _ = app.emit("engine-event", event);
+                let _ = announce(app, event);
             }
         } else if let Some(Command::Attach { floor, reply }) = command {
             // A new Stage means nobody is holding her any more.
             if let Some(event) = brain.release_if_held(now_ms()) {
-                let _ = app.emit("engine-event", event);
+                let _ = announce(app, event);
             }
-            if let Some(event) = brain.set_floor(floor) {
-                if crate::logging() {
-                    eprintln!(
-                        "[engine] floor {:.0}..{:.0}; {} -> {:?}",
-                        floor.min_x, floor.max_x, event.activity, event.directive
-                    );
-                }
+            if let Some(event) = brain.set_floor(floor)
+                && crate::logging()
+            {
+                eprintln!(
+                    "[engine] floor {:.0}..{:.0}; {} -> {:?}",
+                    floor.min_x, floor.max_x, event.activity, event.directive
+                );
             }
             let _ = reply.send(brain.view());
         }

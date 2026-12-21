@@ -28,7 +28,117 @@ pub struct ActivitiesProfile {
     /// `need.threshold:up` after the direction the need was moving (for example `energy.low:down`).
     #[serde(default)]
     pub wake_on: Vec<String>,
+    /// Things she says out loud (as subtitles), picked from authored lines. Never calls any AI (ADR-0018).
+    #[serde(default)]
+    pub speech: Speech,
 }
+
+/// The phrase bank. Keys of `triggers` say when a line may be spoken:
+/// - `react.<kind>`: at the start of a reaction (a kind from `reactions`)
+/// - `start.<activity id>`: when she starts that activity
+/// - `emerge`: coming out of hiding
+/// - `resume`: when the program starts again after she has been alone for a while
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Speech {
+    /// Lines that respect the gap (everything but replies to being touched) are at least this far apart.
+    #[serde(default)]
+    pub min_gap_seconds: f64,
+    #[serde(default)]
+    pub triggers: BTreeMap<String, Trigger>,
+    /// Replies when the user types to her. Offline and rule-based: no AI is called.
+    #[serde(default)]
+    pub conversation: Conversation,
+}
+
+/// How she answers typed messages: the first intent whose keyword appears in the message (the longest keyword wins)
+/// gives the reply; otherwise one of `fallback`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Conversation {
+    /// Said when nothing matches. Needed when there are intents.
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    /// Said (instead of the intent's lines) when she was asleep; the message wakes her up.
+    #[serde(default)]
+    pub asleep: Vec<String>,
+    /// What talking to her does to her: any chat nudges these.
+    #[serde(default)]
+    pub effects: Effects,
+    #[serde(default)]
+    pub intents: Vec<Intent>,
+    /// How she would describe herself when a condition holds ("very sleepy"). Only the AI path uses these: they
+    /// are put into its prompt so its answers fit her mood.
+    #[serde(default)]
+    pub feelings: Vec<Feeling>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Feeling {
+    /// A condition on a need or emotion: `energy<0.2`.
+    pub when: String,
+    /// A short phrase that completes "You feel ...".
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Effects {
+    #[serde(default)]
+    pub needs: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub emotions: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Intent {
+    pub id: String,
+    /// Words or phrases (lower case) to look for in the message, whole words only.
+    pub keywords: Vec<String>,
+    pub lines: Vec<String>,
+    /// Replies that depend on how she is, tried in order before `lines`.
+    #[serde(default)]
+    pub moods: Vec<Mood>,
+    /// Extra feelings this kind of message causes.
+    #[serde(default)]
+    pub emotions: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Mood {
+    /// A condition on a need or emotion: `energy<0.3`, `happiness>0.6`.
+    pub when: String,
+    pub lines: Vec<String>,
+}
+
+/// The longest a chat reply may be (it is shown wrapped, so it can be longer than ambient lines).
+pub const MAX_REPLY_CHARS: usize = 160;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Trigger {
+    /// Chance (0 to 1) that she says something when this happens.
+    #[serde(default = "default_chance")]
+    pub chance: f64,
+    /// Whether `minGapSeconds` applies. Replies to being touched turn this off so she always answers.
+    #[serde(default = "default_true")]
+    pub respect_gap: bool,
+    pub lines: Vec<String>,
+}
+
+fn default_chance() -> f64 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The longest a line may be, so subtitles stay small.
+pub const MAX_LINE_CHARS: usize = 100;
 
 /// Responses to being touched. A poke escalates: poking again within `poke_window_seconds` moves one rung up the
 /// ladder, and the last rung repeats. Rungs, like everything else here, are data.
@@ -44,6 +154,8 @@ pub struct Reactions {
     pub pat: Option<ReactionDef>,
     /// What she does when woken up by a poke or a pat.
     pub wake: Option<ReactionDef>,
+    /// How she looks while she talks back in a chat (the `seconds` are ignored: it lasts as long as the subtitle).
+    pub talk: Option<ReactionDef>,
     /// Landing after a fall: the reaction with the biggest `minFallPx` that the fall reaches is used.
     #[serde(default)]
     pub landing: Vec<ReactionDef>,
@@ -182,6 +294,135 @@ impl ActivitiesProfile {
         }
     }
 
+    fn validate_conversation(&self, sim: &SimProfile, problems: &mut Vec<String>) {
+        let c = &self.speech.conversation;
+        fn check_lines(problems: &mut Vec<String>, what: &str, lines: &[String]) {
+            let good = |l: &String| !l.trim().is_empty() && l.chars().count() <= MAX_REPLY_CHARS;
+            if lines.is_empty() || !lines.iter().all(good) {
+                problems.push(format!(
+                    "conversation {what}: needs lines of 1 to {MAX_REPLY_CHARS} characters"
+                ));
+            }
+        }
+        if !c.intents.is_empty() || !c.fallback.is_empty() {
+            check_lines(problems, "fallback", &c.fallback);
+        }
+        if !c.asleep.is_empty() {
+            check_lines(problems, "asleep", &c.asleep);
+        }
+        let known_need = |n: &str| sim.needs.contains_key(n);
+        let known_emotion = |n: &str| sim.emotions.contains_key(n);
+        for name in c.effects.needs.keys().filter(|n| !known_need(n)) {
+            problems.push(format!("conversation effects: unknown need '{name}'"));
+        }
+        for name in c.effects.emotions.keys().filter(|n| !known_emotion(n)) {
+            problems.push(format!("conversation effects: unknown emotion '{name}'"));
+        }
+        for feeling in &c.feelings {
+            if crate::conversation::Condition::parse(&feeling.when)
+                .is_none_or(|c| !known_need(&c.name) && !known_emotion(&c.name))
+            {
+                problems.push(format!(
+                    "conversation feeling: condition '{}' must look like energy<0.3 with a known need or emotion",
+                    feeling.when
+                ));
+            }
+            if feeling.text.trim().is_empty() || feeling.text.chars().count() > 40 {
+                problems.push(format!(
+                    "conversation feeling '{}': text must be 1 to 40 characters",
+                    feeling.when
+                ));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for intent in &c.intents {
+            if !seen.insert(intent.id.as_str()) {
+                problems.push(format!(
+                    "conversation: intent '{}' appears twice",
+                    intent.id
+                ));
+            }
+            if intent.keywords.is_empty()
+                || intent
+                    .keywords
+                    .iter()
+                    .any(|k| crate::conversation::normalize(k).trim() != k || k.is_empty())
+            {
+                problems.push(format!(
+                    "conversation intent '{}': keywords must be lower case words (letters, digits, apostrophes) separated by single spaces",
+                    intent.id
+                ));
+            }
+            check_lines(problems, &format!("intent '{}'", intent.id), &intent.lines);
+            for name in intent.emotions.keys().filter(|n| !known_emotion(n)) {
+                problems.push(format!(
+                    "conversation intent '{}': unknown emotion '{name}'",
+                    intent.id
+                ));
+            }
+            for mood in &intent.moods {
+                if crate::conversation::Condition::parse(&mood.when)
+                    .is_none_or(|c| !known_need(&c.name) && !known_emotion(&c.name))
+                {
+                    problems.push(format!(
+                        "conversation intent '{}': condition '{}' must look like energy<0.3 or happiness>0.6 with a known need or emotion",
+                        intent.id, mood.when
+                    ));
+                }
+                check_lines(
+                    problems,
+                    &format!("intent '{}' mood '{}'", intent.id, mood.when),
+                    &mood.lines,
+                );
+            }
+        }
+    }
+
+    fn validate_speech(&self, sim: &SimProfile, problems: &mut Vec<String>) {
+        let r = &self.reactions;
+        let kinds: std::collections::BTreeSet<&str> = r
+            .poke
+            .iter()
+            .chain(r.pat.iter())
+            .chain(r.wake.iter())
+            .chain(r.talk.iter())
+            .chain(r.landing.iter())
+            .map(|d| d.kind.as_str())
+            .collect();
+        let sp = &self.speech;
+        self.validate_conversation(sim, problems);
+        if !sp.min_gap_seconds.is_finite() || sp.min_gap_seconds < 0.0 {
+            problems.push("speech.minGapSeconds must be 0 or more".to_string());
+        }
+        for (key, t) in &sp.triggers {
+            let known = if let Some(kind) = key.strip_prefix("react.") {
+                kinds.contains(kind)
+            } else if let Some(id) = key.strip_prefix("start.") {
+                self.activities.iter().any(|a| a.id == id)
+            } else {
+                key == "emerge" || key == "resume"
+            };
+            if !known {
+                problems.push(format!(
+                    "speech trigger '{key}': expected react.<reaction kind>, start.<activity id>, emerge or resume"
+                ));
+            }
+            if !t.chance.is_finite() || !(0.0..=1.0).contains(&t.chance) {
+                problems.push(format!("speech trigger '{key}': chance must be 0 to 1"));
+            }
+            if t.lines.is_empty() {
+                problems.push(format!("speech trigger '{key}': needs at least one line"));
+            }
+            for line in &t.lines {
+                if line.trim().is_empty() || line.chars().count() > MAX_LINE_CHARS {
+                    problems.push(format!(
+                        "speech trigger '{key}': lines must be 1 to {MAX_LINE_CHARS} characters"
+                    ));
+                }
+            }
+        }
+    }
+
     /// Whether this threshold crossing should make her decide again.
     pub fn wakes(&self, crossing: &sim::Crossing) -> bool {
         let direction = match crossing.direction {
@@ -194,6 +435,7 @@ impl ActivitiesProfile {
 
     pub fn validate(&self, sim: &SimProfile) -> Vec<String> {
         let mut problems = Vec::new();
+        self.validate_speech(sim, &mut problems);
         for entry in &self.wake_on {
             let known = entry.rsplit_once(':').is_some_and(|(path, direction)| {
                 matches!(direction, "up" | "down")
@@ -290,6 +532,7 @@ impl ActivitiesProfile {
             .map(|d| ("poke", d))
             .chain(r.pat.iter().map(|d| ("pat", d)))
             .chain(r.wake.iter().map(|d| ("wake", d)))
+            .chain(r.talk.iter().map(|d| ("talk", d)))
             .chain(r.landing.iter().map(|d| ("landing", d)));
         for (which, def) in ladder {
             if which == "landing" && !def.min_fall_px.is_some_and(|p| p.is_finite() && p > 0.0) {

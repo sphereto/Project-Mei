@@ -61,6 +61,8 @@ export interface EngineEvent {
   atMs: number;
   activity: string;
   directive: Directive;
+  /** A line she says as she does it, shown as a subtitle. */
+  say?: { text: string; durationMs: number };
 }
 
 export interface Pose {

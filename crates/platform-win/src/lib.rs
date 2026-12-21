@@ -5,6 +5,8 @@
 
 use overlay_core::ForegroundState;
 
+pub mod credential;
+
 #[cfg(windows)]
 mod windows_list;
 

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chat</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #faf7f5; --panel: #ffffff; --text: #2a2326; --muted: #8a7f84;
+        --her: #f1e6ea; --you: #d9e8f5; --line: #e6dde1; --accent: #b3446c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1c181a; --panel: #262124; --text: #efe8ea; --muted: #9a8f94;
+          --her: #3a2c33; --you: #26394a; --line: #3a3236; --accent: #e07a9f;
+        }
+      }
+      html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+        font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
+      body { display: flex; flex-direction: column; }
+      #log { flex: 1; overflow-y: auto; padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 8px; }
+      .empty { margin: auto; color: var(--muted); text-align: center; padding: 0 24px; }
+      .line { max-width: 80%; padding: 8px 12px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .her { align-self: flex-start; background: var(--her); border-bottom-left-radius: 4px; }
+      .you { align-self: flex-end; background: var(--you); border-bottom-right-radius: 4px; }
+      form { display: flex; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+      input { flex: 1; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+        border-radius: 10px; padding: 9px 12px; outline: none; }
+      input:focus { border-color: var(--accent); }
+      button { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 10px; padding: 0 16px; cursor: pointer; }
+      header { display: flex; justify-content: flex-end; padding: 6px 10px 0; }
+      #gear { background: transparent; color: var(--muted); padding: 4px 8px; font-size: 13px; border: 1px solid var(--line); }
+      #settings { display: none; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-y: auto; max-height: 60%; }
+      #settings.open { display: block; }
+      #settings label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
+      #settings select, #settings input { width: 100%; box-sizing: border-box; }
+      #settings select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+      #settings .row { display: flex; gap: 8px; }
+      #settings .row > div { flex: 1; }
+      #settings .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+      #settings .actions button { padding: 7px 14px; }
+      #settings .actions .quiet { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+      #settings .note { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+      #settings .error { color: var(--accent); font-size: 13px; margin-top: 8px; }
+      #settings .ok { color: var(--muted); font-size: 13px; margin-top: 8px; }
+      #meter { margin: 0; padding: 0 16px 10px; background: var(--panel); font-size: 12px; color: var(--muted); }
+      #meter.high { color: #b9770e; }
+      #meter.stopped, #meter.paused { color: var(--accent); }
+      .thinking { color: var(--muted); letter-spacing: 2px; }
+      button:disabled { opacity: 0.5; cursor: default; }
+    </style>
+  </head>
+  <body>
+    <header><button id="gear" type="button" aria-expanded="false" aria-controls="settings">AI settings</button></header>
+    <section id="settings" aria-label="AI settings">
+      <label for="provider">Service</label>
+      <select id="provider">
+        <option value="off">Off: she answers in her own words</option>
+        <option value="anthropic">Anthropic</option>
+        <option value="openai">OpenAI-style (including local servers)</option>
+      </select>
+      <div id="fields">
+        <label for="model">Model</label>
+        <input id="model" type="text" placeholder="default for the service" autocomplete="off" spellcheck="false" />
+        <label for="baseUrl">Server address</label>
+        <input id="baseUrl" type="text" placeholder="e.g. http://localhost:11434/v1 (blank = the service's own)" autocomplete="off" spellcheck="false" />
+        <label for="key">API key</label>
+        <input id="key" type="password" placeholder="paste a key (never shown again)" autocomplete="off" spellcheck="false" />
+        <p id="keynote" class="note"></p>
+        <div class="row">
+          <div><label for="cap">Monthly cap ($)</label><input id="cap" type="text" inputmode="decimal" placeholder="5" /></div>
+          <div><label for="priceIn">$ per M input</label><input id="priceIn" type="text" inputmode="decimal" placeholder="auto" /></div>
+          <div><label for="priceOut">$ per M output</label><input id="priceOut" type="text" inputmode="decimal" placeholder="auto" /></div>
+        </div>
+      </div>
+      <p id="envnote" class="note" hidden>Environment variables are set for this run and override these choices.</p>
+      <div class="actions">
+        <button id="save" type="button">Save</button>
+        <button id="forget" type="button" class="quiet">Forget key</button>
+        <button id="close" type="button" class="quiet">Close</button>
+      </div>
+      <div id="settingsmsg" role="status"></div>
+    </section>
+    <div id="log" role="log" aria-live="polite"></div>
+    <form id="form" autocomplete="off">
+      <input id="text" type="text" maxlength="400" placeholder="Say something…" aria-label="Message" autofocus />
+      <button id="send" type="submit">Send</button>
+    </form>
+    <p id="meter" aria-live="polite"></p>
+    <script type="module" src="/src/companion.ts"></script>
+  </body>
+</html>

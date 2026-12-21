@@ -9,7 +9,7 @@ interface ReactionDef {
 }
 const profile = JSON.parse(
   readFileSync(new URL("../../../characters/default-maid/profile/activities.json", import.meta.url), "utf8"),
-) as { reactions: { poke: ReactionDef[]; pat: ReactionDef; wake: ReactionDef; landing: ReactionDef[] } };
+) as { reactions: { poke: ReactionDef[]; pat: ReactionDef; wake: ReactionDef; landing: ReactionDef[]; talk: ReactionDef } };
 
 describe("envelope", () => {
   it("is zero outside the reaction and one in the middle", () => {
@@ -56,7 +56,7 @@ describe("emoteFor", () => {
 
   it("knows every kind the shipped character uses", () => {
     const r = profile.reactions;
-    const kinds = [...r.poke, r.pat, r.wake, ...r.landing].map((d) => d.kind);
+    const kinds = [...r.poke, r.pat, r.wake, r.talk, ...r.landing].map((d) => d.kind);
     for (const kind of kinds) expect(KNOWN_KINDS).toContain(kind);
   });
 });
