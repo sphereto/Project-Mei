@@ -7,6 +7,7 @@
 
 use brain::life::{self, Loaded};
 use brain::{ActivitiesProfile, BodyView, Brain, Event, Floor, Perch};
+use memory::Memory;
 use provider::ai::{Ai, Begin};
 use provider::budget::{Budget, BudgetConfig, Status};
 use provider::http::HttpProvider;
@@ -66,6 +67,11 @@ enum Command {
         user: String,
         result: Result<Reply, ProviderError>,
     },
+    /// The memory browser: look at what she remembers, or change it.
+    Memory {
+        op: MemoryOp,
+        reply: Sender<MemoryView>,
+    },
     /// The AI settings changed: build the provider again.
     Reconfigure,
     /// The chat window wants to show the AI state and the budget meter.
@@ -117,6 +123,17 @@ impl EngineHandle {
         self.commands
             .send(Command::Reconfigure)
             .map_err(|_| "the engine has stopped".to_string())
+    }
+
+    /// Looks at or edits her memory and returns how it looks afterwards. Blocks for a moment.
+    pub fn memory(&self, op: MemoryOp) -> Result<MemoryView, String> {
+        let (reply, answer) = mpsc::channel();
+        self.commands
+            .send(Command::Memory { op, reply })
+            .map_err(|_| "the engine has stopped".to_string())?;
+        answer
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "the engine did not answer".to_string())
     }
 
     /// What the budget meter shows. Blocks for a moment while the engine thread answers.
@@ -184,6 +201,17 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
             build_ai(&commands, budget_path.as_deref(), &vars)
         })
     };
+    // Her memory sits beside the settings and follows the same rule: a development run with a fixed seed keeps it only
+    // in memory unless `COMPANION_DATA_DIR` says where to put it.
+    let memory = match settings_file.as_ref() {
+        Some(path) => Memory::load(&path.with_file_name("memory.json")),
+        None => Memory::in_memory(),
+    };
+    let mut services = Services {
+        rebuild,
+        memory,
+        settings_file: settings_file.clone(),
+    };
     app.manage(SettingsFile(settings_file));
     let fast_surfaces = Arc::new(AtomicBool::new(false));
     let fast_for_thread = fast_surfaces.clone();
@@ -198,7 +226,7 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
                 &fast_for_thread,
                 base_ms,
                 persist,
-                &rebuild,
+                &mut services,
             )
         })
         .map_err(|e| e.to_string())?;
@@ -250,6 +278,105 @@ pub fn current_settings(path: Option<&std::path::Path>) -> HashMap<String, Strin
         }
     }
     vars
+}
+
+/// What the memory browser can ask for.
+pub enum MemoryOp {
+    View,
+    Forget(u64),
+    Restore(u64),
+    ForgetAll,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactView {
+    id: u64,
+    kind: String,
+    sentence: String,
+    archived: bool,
+    superseded: bool,
+    first_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnView {
+    at_ms: u64,
+    user: String,
+    her: String,
+}
+
+/// What the memory browser shows. Facts come strongest first, then the faded (archived) ones.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryView {
+    enabled: bool,
+    /// False when this run has nowhere to keep memory (a development run): what she learns lasts until she quits.
+    saved: bool,
+    facts: Vec<FactView>,
+    recent: Vec<TurnView>,
+    turn_count: usize,
+}
+
+/// How many recent exchanges the chat window may show when it opens.
+const RECENT_TURNS: usize = 12;
+/// How many remembered facts go into an AI prompt.
+const PROMPT_FACTS: usize = 6;
+
+/// Everything the engine thread owns besides the brain: how to build the AI again, and her memory.
+struct Services {
+    rebuild: Rebuild,
+    memory: Memory,
+    settings_file: Option<PathBuf>,
+}
+
+impl Services {
+    /// Whether the settings (or the environment) say she may keep what you talk about.
+    fn remember_setting(&self) -> bool {
+        let vars = current_settings(self.settings_file.as_deref());
+        !matches!(
+            vars.get("COMPANION_REMEMBER").map(String::as_str),
+            Some("off" | "0" | "false" | "no")
+        )
+    }
+}
+
+fn memory_view(memory: &Memory, now: u64) -> MemoryView {
+    MemoryView {
+        enabled: memory.enabled(),
+        saved: memory.is_saved(),
+        facts: memory
+            .all(now)
+            .into_iter()
+            .map(|f| FactView {
+                id: f.id,
+                kind: f.kind.clone(),
+                sentence: f.sentence(),
+                archived: f.archived,
+                superseded: f.superseded,
+                first_ms: f.first_ms,
+            })
+            .collect(),
+        recent: memory
+            .recent_turns(RECENT_TURNS)
+            .iter()
+            .map(|t| TurnView {
+                at_ms: t.at_ms,
+                user: t.user.clone(),
+                her: t.her.clone(),
+            })
+            .collect(),
+        turn_count: memory.turn_count(),
+    }
+}
+
+/// Gives the brain the latest facts for her `{name}`-style lines, and saves the memory file.
+fn after_memory_change(brain: &mut Brain, memory: &Memory, now: u64) {
+    brain.set_user_facts(memory.user_facts(now));
+    if let Err(e) = memory.save() {
+        eprintln!("warning: could not save her memory: {e}");
+    }
 }
 
 /// Sets up the provider from the settings (see `provider::setup`: `COMPANION_PROVIDER` and friends). A mistake in the
@@ -332,6 +459,7 @@ fn answer(
     brain: &mut Brain,
     app: &AppHandle,
     ai: &mut Option<AiState>,
+    memory: &mut Memory,
     user: &str,
     ai_text: Option<String>,
     now: u64,
@@ -349,6 +477,12 @@ fn answer(
         }
         if let Some(state) = ai.as_mut() {
             state.ai.remember(user, &turn.reply);
+        }
+        // The facts in what was said were learned before she answered (so the answer could use them); here the
+        // exchange itself is kept.
+        if memory.enabled() {
+            memory.record_turn(unix_ms(), user, &turn.reply);
+            after_memory_change(brain, memory, unix_ms());
         }
         let _ = announce(app, turn.event);
     }
@@ -492,9 +626,19 @@ fn run(
     fast_surfaces: &AtomicBool,
     base_ms: u64,
     persist: Option<Persist>,
-    rebuild: &Rebuild,
+    services: &mut Services,
 ) {
-    let mut ai = rebuild();
+    let mut ai = (services.rebuild)();
+    services.memory.set_enabled(services.remember_setting());
+    services.memory.sweep(unix_ms());
+    after_memory_change(brain, &services.memory, unix_ms());
+    // She has not forgotten yesterday's conversation: the AI's short-term memory starts from the last few exchanges.
+    // Not while remembering is off, when nothing from before is to reach an AI.
+    if let Some(state) = ai.as_mut().filter(|_| services.memory.enabled()) {
+        for turn in services.memory.recent_turns(4) {
+            state.ai.remember(&turn.user, &turn.her);
+        }
+    }
     // Engine time is her age in milliseconds: where the saved life left off, plus time since this start.
     let started = Instant::now();
     let now_ms = || base_ms + u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX / 2);
@@ -557,12 +701,22 @@ fn run(
         } else if let Some(Command::Chat { text }) = command {
             let now = now_ms();
             let mut asked = false;
+            // Learn first, so an answer to "my name is Sam" can already use the name.
+            let learned = services.memory.learn(unix_ms(), &text);
+            if !learned.is_empty() {
+                if crate::logging() {
+                    eprintln!("[engine] learned from {text:?}: {learned:?}");
+                }
+                after_memory_change(brain, &services.memory, unix_ms());
+            }
             if let Some(state) = ai.as_mut() {
                 let (doing, feelings) = brain.chat_moment();
-                match state
-                    .ai
-                    .begin(&Moment { doing, feelings }, &text, now, unix_ms())
-                {
+                let moment = Moment {
+                    doing,
+                    feelings,
+                    remembered: services.memory.for_prompt(unix_ms(), PROMPT_FACTS),
+                };
+                match state.ai.begin(&moment, &text, now, unix_ms()) {
                     Begin::Ask(request) => {
                         if state.jobs.send(request).is_ok() {
                             asked = true;
@@ -582,7 +736,7 @@ fn run(
                 }
             }
             if !asked {
-                answer(brain, app, &mut ai, &text, None, now);
+                answer(brain, app, &mut ai, &mut services.memory, &text, None, now);
             }
         } else if let Some(Command::ChatReply { user, result }) = command {
             let now = now_ms();
@@ -600,11 +754,42 @@ fn run(
                 text = done.text;
                 save_budget(state);
             }
-            answer(brain, app, &mut ai, &user, text, now);
+            answer(brain, app, &mut ai, &mut services.memory, &user, text, now);
+        } else if let Some(Command::Memory { op, reply }) = command {
+            let now = unix_ms();
+            // Something being forgotten must not ride along in the AI's short-term conversation either.
+            if matches!(op, MemoryOp::Forget(_) | MemoryOp::ForgetAll)
+                && let Some(state) = ai.as_mut()
+            {
+                state.ai.forget_history();
+            }
+            let changed = match op {
+                MemoryOp::View => false,
+                MemoryOp::Forget(id) => services.memory.forget(id),
+                MemoryOp::Restore(id) => services.memory.restore(id, now),
+                MemoryOp::ForgetAll => {
+                    services.memory.forget_all();
+                    true
+                }
+            };
+            if changed {
+                after_memory_change(brain, &services.memory, now);
+            }
+            let _ = reply.send(memory_view(&services.memory, now));
         } else if let Some(Command::Reconfigure) = command {
             // The old worker ends by itself when its mailbox is dropped with the old state. An answer it was still
             // working on arrives as a reply to a question the new state never asked, which is harmless.
-            ai = rebuild();
+            ai = (services.rebuild)();
+            let remember = services.remember_setting();
+            if remember != services.memory.enabled() {
+                services.memory.set_enabled(remember);
+                if crate::logging() {
+                    eprintln!(
+                        "[engine] remembering is now {}",
+                        if remember { "on" } else { "off" }
+                    );
+                }
+            }
             if crate::logging() {
                 eprintln!(
                     "[engine] AI settings changed: {}",

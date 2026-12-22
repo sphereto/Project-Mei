@@ -94,6 +94,12 @@ impl Ai {
         Begin::Ask(build_request(&self.persona, moment, &self.history, user))
     }
 
+    /// Drops the short-term conversation, so that nothing said so far goes into another request. Used when the person
+    /// makes her forget something or switches remembering off.
+    pub fn forget_history(&mut self) {
+        self.history.clear();
+    }
+
     /// Records what she said (from either source) so the next prompt has the conversation so far.
     pub fn remember(&mut self, user: &str, her_reply: &str) {
         self.history.push(Turn {

@@ -14,7 +14,7 @@ const form = (over: Partial<FormValues> = {}): FormValues => ({
 describe("settingsFrom", () => {
   it("turns an empty form into defaults (null means 'use the default')", () => {
     expect(settingsFrom(form())).toEqual({
-      settings: { provider: "anthropic", model: "", baseUrl: "", monthlyCapUsd: null, priceIn: null, priceOut: null },
+      settings: { provider: "anthropic", model: "", baseUrl: "", monthlyCapUsd: null, priceIn: null, priceOut: null, remember: true },
     });
   });
 
@@ -28,6 +28,7 @@ describe("settingsFrom", () => {
         monthlyCapUsd: 2.5,
         priceIn: 0.25,
         priceOut: 0,
+        remember: true,
       },
     });
   });
@@ -42,11 +43,11 @@ describe("settingsFrom", () => {
 
 describe("formFrom", () => {
   it("shows nulls as empty boxes and round-trips", () => {
-    const s: Settings = { provider: "openai", model: "m", baseUrl: "u", monthlyCapUsd: 3, priceIn: null, priceOut: 1.5 };
+    const s: Settings = { provider: "openai", model: "m", baseUrl: "u", monthlyCapUsd: 3, priceIn: null, priceOut: 1.5, remember: false };
     const f = formFrom(s);
     expect(f.priceIn).toBe("");
     expect(f.cap).toBe("3");
-    expect(settingsFrom(f)).toEqual({ settings: s });
+    expect(settingsFrom(f, s.remember)).toEqual({ settings: s });
   });
 });
 

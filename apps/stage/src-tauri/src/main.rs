@@ -223,6 +223,9 @@ fn ai_settings_save(
         .ok_or("this run has no place to save settings")?;
     let new_key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
     let effective_key = new_key.clone().or_else(stored_key);
+    // "Remember what we talk about" belongs to the memory panel. This panel never changes it, whatever the page sent.
+    let mut settings = settings;
+    settings.remember = provider::settings::Settings::load(path).remember;
     settings.validate(effective_key.as_deref())?;
     if let Some(key) = &new_key {
         platform_win::credential::write(provider::settings::KEY_NAME, key)
@@ -239,6 +242,49 @@ fn ai_settings_save(
 fn ai_key_forget(engine: State<'_, engine::EngineHandle>) -> Result<(), String> {
     platform_win::credential::delete(provider::settings::KEY_NAME).map_err(|e| e.to_string())?;
     engine.reconfigure()
+}
+
+/// What she remembers, for the memory browser.
+#[tauri::command]
+fn memory_get(engine: State<'_, engine::EngineHandle>) -> Result<engine::MemoryView, String> {
+    engine.memory(engine::MemoryOp::View)
+}
+
+/// Changes her memory: `forget` and `restore` act on one fact (`id`), `forgetAll` on everything.
+#[tauri::command]
+fn memory_edit(
+    action: String,
+    id: Option<u64>,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<engine::MemoryView, String> {
+    let op = match (action.as_str(), id) {
+        ("forget", Some(id)) => engine::MemoryOp::Forget(id),
+        ("restore", Some(id)) => engine::MemoryOp::Restore(id),
+        ("forgetAll", _) => engine::MemoryOp::ForgetAll,
+        _ => return Err(format!("unknown memory action '{action}'")),
+    };
+    engine.memory(op)
+}
+
+/// Switches "remember what we talk about" on or off. It is saved with the other settings.
+#[tauri::command]
+fn memory_set_enabled(
+    enabled: bool,
+    file: State<'_, engine::SettingsFile>,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<engine::MemoryView, String> {
+    let path = file
+        .0
+        .as_deref()
+        .ok_or("this run has no place to save settings")?;
+    let mut settings = provider::settings::Settings::load(path);
+    settings.remember = enabled;
+    settings
+        .save(path)
+        .map_err(|e| format!("could not save: {e}"))?;
+    engine.reconfigure()?;
+    // The engine handles commands in order, so this view is taken after the switch has been applied.
+    engine.memory(engine::MemoryOp::View)
 }
 
 /// The chat window's footer: is an AI connected, and how much of the budget is used.
@@ -589,6 +635,9 @@ fn main() {
             chat_send,
             ai_status,
             ai_settings_get,
+            memory_get,
+            memory_edit,
+            memory_set_enabled,
             ai_settings_save,
             ai_key_forget,
             get_surfaces

@@ -5,6 +5,7 @@
 //! the offline answer (ADR-0018).
 
 use crate::profile::Intent;
+use std::collections::BTreeMap;
 
 /// Lower case, with everything except letters, digits and apostrophes turned into single spaces. `"Hi!! How are
 /// you?"` becomes `"hi how are you"`.
@@ -77,4 +78,58 @@ impl Condition {
             }
         })
     }
+}
+
+/// The facts a line may mention, written `{name}` in the data. `summary` is a short sentence-part about everything she
+/// remembers ("your name is Sam and you like tea").
+pub const FACT_KEYS: [&str; 6] = ["name", "home", "origin", "work", "birthday", "summary"];
+
+/// The `{names}` used in a line, in order.
+pub fn placeholders(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            break;
+        };
+        found.push(&after[..close]);
+        rest = &after[close + 1..];
+    }
+    found
+}
+
+/// The line with its placeholders filled in, or `None` if one of them is something she does not know (so she never
+/// says "Hello, {name}").
+pub fn render(line: &str, facts: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = line.to_string();
+    for key in placeholders(line) {
+        out = out.replace(&format!("{{{key}}}"), facts.get(key)?);
+    }
+    Some(out)
+}
+
+/// Picks one of the lines she can say right now. `roll` is a random number in 0..1; `avoid` is the index said last
+/// time (skipped when there is a choice). Returns the line's index in `lines` and the finished text, or `None` if no
+/// line can be rendered.
+pub fn pick_line(
+    lines: &[String],
+    facts: &BTreeMap<String, String>,
+    roll: f64,
+    avoid: Option<usize>,
+) -> Option<(usize, String)> {
+    let usable: Vec<(usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| render(l, facts).map(|text| (i, text)))
+        .collect();
+    let n = usable.len();
+    if n == 0 {
+        return None;
+    }
+    let mut at = ((roll * n as f64) as usize).min(n - 1);
+    if n > 1 && avoid == Some(usable[at].0) {
+        at = (at + 1) % n;
+    }
+    Some(usable[at].clone())
 }

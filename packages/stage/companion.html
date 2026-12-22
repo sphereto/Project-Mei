@@ -30,7 +30,7 @@
       input:focus { border-color: var(--accent); }
       button { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 10px; padding: 0 16px; cursor: pointer; }
       header { display: flex; justify-content: flex-end; padding: 6px 10px 0; }
-      #gear { background: transparent; color: var(--muted); padding: 4px 8px; font-size: 13px; border: 1px solid var(--line); }
+      #gear, #memorybtn { background: transparent; color: var(--muted); padding: 4px 8px; font-size: 13px; border: 1px solid var(--line); }
       #settings { display: none; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-y: auto; max-height: 60%; }
       #settings.open { display: block; }
       #settings label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
@@ -48,11 +48,32 @@
       #meter.high { color: #b9770e; }
       #meter.stopped, #meter.paused { color: var(--accent); }
       .thinking { color: var(--muted); letter-spacing: 2px; }
+      #memorybtn { margin-right: 6px; }
+      #memory { display: none; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-y: auto; max-height: 60%; }
+      #memory.open { display: block; }
+      #memory h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      #memory h3:first-child { margin-top: 0; }
+      #memory ul { list-style: none; margin: 0; padding: 0; }
+      #memory li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+      #memory li .what { flex: 1; overflow-wrap: anywhere; }
+      #memory li.faded .what { color: var(--muted); }
+      #memory li small { color: var(--muted); font-size: 11px; display: block; }
+      #memory li button { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 3px 9px; font-size: 12px; }
+      #memory .none { color: var(--muted); font-size: 13px; margin: 4px 0; }
+      #memory .switch { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 14px; }
+      #memory .switch input { flex: none; width: auto; }
+      #memory .note { font-size: 12px; color: var(--muted); margin: 2px 0 10px; }
+      #memory .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+      #memory .actions button { padding: 7px 14px; }
+      #memory .actions .quiet { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+      #memory .actions .danger { background: var(--accent); color: #fff; }
+      .line.earlier { opacity: 0.55; }
+      .divider { align-self: center; font-size: 11px; color: var(--muted); margin: 2px 0; }
       button:disabled { opacity: 0.5; cursor: default; }
     </style>
   </head>
   <body>
-    <header><button id="gear" type="button" aria-expanded="false" aria-controls="settings">AI settings</button></header>
+    <header><button id="memorybtn" type="button" aria-expanded="false" aria-controls="memory" class="quiethead">Memory</button><button id="gear" type="button" aria-expanded="false" aria-controls="settings">AI settings</button></header>
     <section id="settings" aria-label="AI settings">
       <label for="provider">Service</label>
       <select id="provider">
@@ -81,6 +102,21 @@
         <button id="close" type="button" class="quiet">Close</button>
       </div>
       <div id="settingsmsg" role="status"></div>
+    </section>
+    <section id="memory" aria-label="What she remembers">
+      <label class="switch"><input id="remembering" type="checkbox" /> Remember what we talk about</label>
+      <p id="memnote" class="note"></p>
+      <h3>She knows</h3>
+      <ul id="known"></ul>
+      <div id="fadedbox">
+        <h3>Faded (kept, but she is not using them)</h3>
+        <ul id="faded"></ul>
+      </div>
+      <div class="actions">
+        <button id="forgetall" type="button" class="quiet">Forget everything</button>
+        <button id="memclose" type="button" class="quiet">Close</button>
+      </div>
+      <div id="memmsg" class="note" role="status"></div>
     </section>
     <div id="log" role="log" aria-live="polite"></div>
     <form id="form" autocomplete="off">

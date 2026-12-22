@@ -1,0 +1,13 @@
+[package]
+name = "memory"
+description = "What she remembers about the user: facts picked out of conversation, how they fade (base-level learning) and are archived, and the transcript (ADR-0013)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

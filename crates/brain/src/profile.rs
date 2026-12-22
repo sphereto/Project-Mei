@@ -98,6 +98,9 @@ pub struct Intent {
     /// Words or phrases (lower case) to look for in the message, whole words only.
     pub keywords: Vec<String>,
     pub lines: Vec<String>,
+    /// Used instead of `lines` when none of them can be said because she does not know a fact they mention.
+    #[serde(default)]
+    pub unknown: Vec<String>,
     /// Replies that depend on how she is, tried in order before `lines`.
     #[serde(default)]
     pub moods: Vec<Mood>,
@@ -282,6 +285,32 @@ impl fmt::Display for ProfileError {
 
 impl std::error::Error for ProfileError {}
 
+/// Every `{name}` in the lines must be a fact she can know, and (when `need_plain`) at least one line must be sayable
+/// without knowing anything, so she can never be left with nothing to say.
+fn check_placeholders(problems: &mut Vec<String>, what: &str, lines: &[String], need_plain: bool) {
+    let mut any_plain = false;
+    for line in lines {
+        let names = crate::conversation::placeholders(line);
+        any_plain |= names.is_empty();
+        for name in names {
+            if !crate::conversation::FACT_KEYS.contains(&name) {
+                problems.push(format!(
+                    "{what}: unknown placeholder '{{{name}}}' (known: {})",
+                    crate::conversation::FACT_KEYS.join(", ")
+                ));
+            }
+        }
+        if line.matches('{').count() != line.matches('}').count() {
+            problems.push(format!("{what}: unbalanced braces in '{line}'"));
+        }
+    }
+    if need_plain && !lines.is_empty() && !any_plain {
+        problems.push(format!(
+            "{what}: at least one line must not mention a remembered fact"
+        ));
+    }
+}
+
 impl ActivitiesProfile {
     /// Parses and validates against the simulation profile (need names must exist there).
     pub fn from_json(text: &str, sim: &SimProfile) -> Result<ActivitiesProfile, ProfileError> {
@@ -296,19 +325,20 @@ impl ActivitiesProfile {
 
     fn validate_conversation(&self, sim: &SimProfile, problems: &mut Vec<String>) {
         let c = &self.speech.conversation;
-        fn check_lines(problems: &mut Vec<String>, what: &str, lines: &[String]) {
+        fn check_lines(problems: &mut Vec<String>, what: &str, lines: &[String], need_plain: bool) {
             let good = |l: &String| !l.trim().is_empty() && l.chars().count() <= MAX_REPLY_CHARS;
             if lines.is_empty() || !lines.iter().all(good) {
                 problems.push(format!(
                     "conversation {what}: needs lines of 1 to {MAX_REPLY_CHARS} characters"
                 ));
             }
+            check_placeholders(problems, &format!("conversation {what}"), lines, need_plain);
         }
         if !c.intents.is_empty() || !c.fallback.is_empty() {
-            check_lines(problems, "fallback", &c.fallback);
+            check_lines(problems, "fallback", &c.fallback, true);
         }
         if !c.asleep.is_empty() {
-            check_lines(problems, "asleep", &c.asleep);
+            check_lines(problems, "asleep", &c.asleep, true);
         }
         let known_need = |n: &str| sim.needs.contains_key(n);
         let known_emotion = |n: &str| sim.emotions.contains_key(n);
@@ -353,7 +383,21 @@ impl ActivitiesProfile {
                     intent.id
                 ));
             }
-            check_lines(problems, &format!("intent '{}'", intent.id), &intent.lines);
+            // Lines that mention a fact need "unknown" lines to fall back on; otherwise one plain line must exist.
+            check_lines(
+                problems,
+                &format!("intent '{}'", intent.id),
+                &intent.lines,
+                intent.unknown.is_empty(),
+            );
+            if !intent.unknown.is_empty() {
+                check_lines(
+                    problems,
+                    &format!("intent '{}' unknown", intent.id),
+                    &intent.unknown,
+                    true,
+                );
+            }
             for name in intent.emotions.keys().filter(|n| !known_emotion(n)) {
                 problems.push(format!(
                     "conversation intent '{}': unknown emotion '{name}'",
@@ -373,6 +417,7 @@ impl ActivitiesProfile {
                     problems,
                     &format!("intent '{}' mood '{}'", intent.id, mood.when),
                     &mood.lines,
+                    true,
                 );
             }
         }
@@ -420,6 +465,7 @@ impl ActivitiesProfile {
                     ));
                 }
             }
+            check_placeholders(problems, &format!("speech trigger '{key}'"), &t.lines, true);
         }
     }
 

@@ -272,6 +272,9 @@ pub struct Brain {
     /// When a threshold crossing last woke her (not saved). The simulation may still be a hair short of the line
     /// right after, so a crossing reported within `WAKE_REARM_MS` of that is the same one.
     last_wake_ms: Option<u64>,
+    /// What she knows about the user, for `{name}`-style placeholders in her lines. Set by the host from its memory;
+    /// not part of her saved state (the memory has its own).
+    user_facts: BTreeMap<String, String>,
 }
 
 impl Brain {
@@ -302,6 +305,7 @@ impl Brain {
             last_said_ms: None,
             last_lines: BTreeMap::new(),
             last_wake_ms: None,
+            user_facts: BTreeMap::new(),
         };
         let first = brain.choose_next(0, start_x);
         (brain, vec![first])
@@ -339,6 +343,7 @@ impl Brain {
             last_said_ms: snapshot.last_said_ms,
             last_lines: snapshot.last_lines,
             last_wake_ms: None,
+            user_facts: BTreeMap::new(),
         })
     }
 
@@ -685,14 +690,17 @@ impl Brain {
         if t.chance < 1.0 && self.rng.next_f64() >= t.chance {
             return event;
         }
-        let n = t.lines.len();
-        let mut pick = ((self.rng.next_f64() * n as f64) as usize).min(n - 1);
-        if n > 1 && self.last_lines.get(trigger) == Some(&pick) {
-            pick = (pick + 1) % n;
-        }
+        let roll = self.rng.next_f64();
+        let Some((pick, text)) = conversation::pick_line(
+            &t.lines,
+            &self.user_facts,
+            roll,
+            self.last_lines.get(trigger).copied(),
+        ) else {
+            return event;
+        };
         self.last_lines.insert(trigger.to_string(), pick);
         self.last_said_ms = Some(now_ms);
-        let text = t.lines[pick].clone();
         let duration_ms = (1800 + 60 * text.chars().count() as u64).min(6000);
         event.say = Some(Say { text, duration_ms });
         event
@@ -718,6 +726,11 @@ impl Brain {
             duration_ms,
         };
         Some(self.set_current(Doing::Reacting, now_ms, now_ms + duration_ms, directive))
+    }
+
+    /// Tells her what the user has told her (name, home, ...), for `{name}`-style placeholders in her lines.
+    pub fn set_user_facts(&mut self, facts: BTreeMap<String, String>) {
+        self.user_facts = facts;
     }
 
     /// How she is, in plain words, for the AI's prompt: what she is doing and the feelings that stand out.
@@ -794,8 +807,10 @@ impl Brain {
             ai
         } else {
             // Which lines to choose from.
-            let (key, lines): (String, &Vec<String>) = if was_asleep && !conv.asleep.is_empty() {
-                ("chat.asleep".to_string(), &conv.asleep)
+            let (key, lines, unknown): (String, &Vec<String>, &[String]) = if was_asleep
+                && !conv.asleep.is_empty()
+            {
+                ("chat.asleep".to_string(), &conv.asleep, &[])
             } else if let Some(intent) = intent {
                 let state = self.sim.state();
                 let level = |name: &str| {
@@ -811,17 +826,22 @@ impl Brain {
                 (
                     format!("chat.{}", intent.id),
                     mood.map_or(&intent.lines, |m| &m.lines),
+                    &intent.unknown,
                 )
             } else {
-                ("chat.fallback".to_string(), &conv.fallback)
+                ("chat.fallback".to_string(), &conv.fallback, &[])
             };
-            let n = lines.len();
-            let mut pick = ((self.rng.next_f64() * n as f64) as usize).min(n - 1);
-            if n > 1 && self.last_lines.get(&key) == Some(&pick) {
-                pick = (pick + 1) % n;
-            }
+            let roll = self.rng.next_f64();
+            let avoid = self.last_lines.get(&key).copied();
+            // Lines that mention something she does not know are skipped; if that leaves nothing, the intent's
+            // "unknown" lines say so (and the validated data guarantees some line can always be said).
+            let (pick, text) = conversation::pick_line(lines, &self.user_facts, roll, avoid)
+                .or_else(|| conversation::pick_line(unknown, &self.user_facts, roll, None))
+                .or_else(|| {
+                    conversation::pick_line(&conv.fallback, &self.user_facts, roll, None)
+                })?;
             self.last_lines.insert(key, pick);
-            lines[pick].clone()
+            text
         };
 
         // Talking to her matters to her.

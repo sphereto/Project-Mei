@@ -2009,6 +2009,149 @@ mod chat_tests {
         );
     }
 
+    fn facts(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn placeholders_are_found_and_filled_only_when_known() {
+        use crate::conversation::{pick_line, placeholders, render};
+        assert_eq!(
+            placeholders("Hi {name}, you live in {home}."),
+            ["name", "home"]
+        );
+        assert!(placeholders("no braces").is_empty());
+        assert!(placeholders("open { only").is_empty());
+        let known = facts(&[("name", "Sam")]);
+        assert_eq!(
+            render("Hello, {name}!", &known).as_deref(),
+            Some("Hello, Sam!")
+        );
+        assert_eq!(render("Hello, {name} of {home}", &known), None);
+        assert_eq!(render("plain", &known).as_deref(), Some("plain"));
+
+        let lines = vec!["Hello, {name}.".to_string(), "Hello.".to_string()];
+        let nobody = facts(&[]);
+        for roll in [0.0, 0.5, 0.99] {
+            assert_eq!(
+                pick_line(&lines, &nobody, roll, None).unwrap().1,
+                "Hello.",
+                "no name: only the plain line"
+            );
+        }
+        let both: std::collections::BTreeSet<String> = [0.0, 0.99]
+            .iter()
+            .map(|r| pick_line(&lines, &known, *r, None).unwrap().1)
+            .collect();
+        assert_eq!(both.len(), 2, "with a name both lines are available");
+        // Avoiding the last line.
+        assert_eq!(pick_line(&lines, &known, 0.0, Some(0)).unwrap().0, 1);
+        assert!(pick_line(&["{name}".to_string()], &nobody, 0.0, None).is_none());
+    }
+
+    #[test]
+    fn she_answers_who_you_are_from_what_she_knows() {
+        let mut brain = calm();
+        let unknown = brain.chat(5_000, "what is my name?").unwrap().reply;
+        assert!(!unknown.contains('{'), "{unknown}");
+        let unknown_lines = &brain
+            .activities
+            .speech
+            .conversation
+            .intents
+            .iter()
+            .find(|i| i.id == "my_name")
+            .unwrap()
+            .unknown;
+        assert!(
+            unknown_lines.contains(&unknown),
+            "she says she does not know: {unknown}"
+        );
+        brain.set_user_facts(facts(&[("name", "Sam")]));
+        let known = brain.chat(60_000, "do you know my name").unwrap().reply;
+        assert!(known.contains("Sam"), "{known}");
+    }
+
+    #[test]
+    fn what_she_knows_about_you_uses_the_summary() {
+        let mut brain = calm();
+        brain.set_user_facts(facts(&[("summary", "your name is Sam and you like tea")]));
+        let reply = brain
+            .chat(5_000, "what do you know about me")
+            .unwrap()
+            .reply;
+        assert!(
+            reply.contains("your name is Sam and you like tea"),
+            "{reply}"
+        );
+        brain.set_user_facts(facts(&[]));
+        let reply = brain.chat(60_000, "what do you remember").unwrap().reply;
+        assert!(!reply.contains('{') && !reply.is_empty(), "{reply}");
+    }
+
+    #[test]
+    fn a_greeting_never_shows_a_raw_placeholder() {
+        let mut brain = calm();
+        for i in 0..40 {
+            let reply = brain.chat(5_000 + i * 60_000, "hello").unwrap().reply;
+            assert!(!reply.contains('{') && !reply.contains('}'), "{reply}");
+        }
+        brain.set_user_facts(facts(&[("name", "Sam")]));
+        let mut saw_name = false;
+        for i in 0..60 {
+            let reply = brain.chat(5_000_000 + i * 60_000, "hello").unwrap().reply;
+            assert!(!reply.contains('{'), "{reply}");
+            saw_name |= reply.contains("Sam");
+        }
+        assert!(saw_name, "with a name known, some greetings use it");
+    }
+
+    #[test]
+    fn data_with_bad_placeholders_is_rejected() {
+        let (sim, _) = profiles();
+        let check = |edit: &dyn Fn(&mut serde_json::Value), expect: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(ACT_JSON).unwrap();
+            edit(&mut v);
+            let err = ActivitiesProfile::from_json(&v.to_string(), &sim)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expect), "{expect}: {err}");
+        };
+        use serde_json::json;
+        check(
+            &|v| v["speech"]["conversation"]["fallback"] = json!(["Hello {nmae}"]),
+            "unknown placeholder",
+        );
+        check(
+            &|v| v["speech"]["conversation"]["fallback"] = json!(["Hello {name}"]),
+            "must not mention",
+        );
+        check(
+            &|v| v["speech"]["conversation"]["fallback"] = json!(["Hello {name"]),
+            "unbalanced",
+        );
+        check(
+            &|v| {
+                v["speech"]["triggers"]["resume"]["lines"] = json!(["Welcome back, {name}."]);
+            },
+            "must not mention",
+        );
+        // An intent whose lines all need a fact must have "unknown" lines.
+        check(
+            &|v| {
+                let intents = v["speech"]["conversation"]["intents"]
+                    .as_array_mut()
+                    .unwrap();
+                let my_name = intents.iter_mut().find(|i| i["id"] == "my_name").unwrap();
+                my_name["unknown"] = json!([]);
+            },
+            "intent 'my_name'",
+        );
+    }
+
     #[test]
     fn a_character_without_conversation_lines_does_not_answer() {
         let (sim, mut acts) = profiles();

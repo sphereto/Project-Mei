@@ -338,7 +338,8 @@
         "lines": [
           "Welcome back! I missed you.",
           "You're here! I was beginning to wonder.",
-          "Oh, hello! There you are."
+          "Oh, hello! There you are.",
+          "Welcome back, {name}."
         ]
       }
     },
@@ -393,7 +394,9 @@
           "lines": [
             "Hello! It's nice to see you.",
             "Hi there!",
-            "Hello, I'm glad you stopped by."
+            "Hello, I'm glad you stopped by.",
+            "Hello, {name}! I was hoping you'd come by.",
+            "Oh, {name}. Hello."
           ]
         },
         {
@@ -574,6 +577,88 @@
           "lines": [
             "You can drag me around, pat my head, or just talk to me. I'll do my own thing too.",
             "Poke me, pat me, or say hello. I'm still learning to do more."
+          ]
+        },
+        {
+          "id": "tell_home",
+          "keywords": [
+            "i live in",
+            "i live at",
+            "i moved to"
+          ],
+          "lines": [
+            "{home}. I'll remember that.",
+            "So home is {home}. I'll keep that in mind."
+          ],
+          "unknown": [
+            "I'll remember that."
+          ]
+        },
+        {
+          "id": "tell_origin",
+          "keywords": [
+            "i'm from",
+            "i am from",
+            "i come from"
+          ],
+          "lines": [
+            "{origin}. I'll remember that.",
+            "You're from {origin}. I like knowing that."
+          ],
+          "unknown": [
+            "I'll remember that."
+          ]
+        },
+        {
+          "id": "my_name",
+          "keywords": [
+            "my name",
+            "who am i",
+            "what am i called",
+            "know my name",
+            "remember my name"
+          ],
+          "lines": [
+            "Your name is {name}. I remember.",
+            "You are {name}, of course.",
+            "{name}. I wouldn't forget that."
+          ],
+          "unknown": [
+            "I don't think you've told me your name yet.",
+            "You haven't said. What should I call you?"
+          ]
+        },
+        {
+          "id": "my_home",
+          "keywords": [
+            "where do i live",
+            "where am i from",
+            "where i live"
+          ],
+          "lines": [
+            "You live in {home}, don't you?",
+            "{home}. That's where you live, isn't it?"
+          ],
+          "unknown": [
+            "I don't know where you live yet.",
+            "You haven't told me where home is."
+          ]
+        },
+        {
+          "id": "what_know",
+          "keywords": [
+            "what do you know about me",
+            "what do you remember",
+            "do you remember me",
+            "remember me",
+            "know about me"
+          ],
+          "lines": [
+            "Let me think... {summary}."
+          ],
+          "unknown": [
+            "Not much yet. Tell me about yourself?",
+            "I'm still getting to know you."
           ]
         }
       ],

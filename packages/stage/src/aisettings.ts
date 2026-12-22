@@ -12,6 +12,8 @@ export interface Settings {
   monthlyCapUsd: number | null;
   priceIn: number | null;
   priceOut: number | null;
+  /** Whether she keeps what you talk about. Changed from the memory panel, carried along unchanged here. */
+  remember: boolean;
 }
 
 export interface SettingsView {
@@ -53,7 +55,7 @@ function money(label: string, text: string): { value: number | null } | { error:
 }
 
 /** Turns the form into settings, or says what to fix. (The Rust side checks the whole combination again.) */
-export function settingsFrom(form: FormValues): { settings: Settings } | { error: string } {
+export function settingsFrom(form: FormValues, remember = true): { settings: Settings } | { error: string } {
   if (form.provider !== "off" && form.provider !== "anthropic" && form.provider !== "openai") {
     return { error: "Choose a service." };
   }
@@ -71,6 +73,7 @@ export function settingsFrom(form: FormValues): { settings: Settings } | { error
       monthlyCapUsd: cap.value,
       priceIn: priceIn.value,
       priceOut: priceOut.value,
+      remember,
     },
   };
 }

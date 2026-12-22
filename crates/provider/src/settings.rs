@@ -24,6 +24,8 @@ pub struct Settings {
     pub monthly_cap_usd: Option<f64>,
     pub price_in: Option<f64>,
     pub price_out: Option<f64>,
+    /// Whether she keeps what you talk about (the transcript and the facts she picks out of it).
+    pub remember: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             monthly_cap_usd: None,
             price_in: None,
             price_out: None,
+            remember: true,
         }
     }
 }
@@ -56,6 +59,9 @@ impl Settings {
         }
         put("COMPANION_MODEL", &self.model);
         put("COMPANION_BASE_URL", &self.base_url);
+        if !self.remember {
+            put("COMPANION_REMEMBER", "off");
+        }
         if let Some(v) = self.monthly_cap_usd {
             put("COMPANION_BUDGET_USD", &v.to_string());
         }
@@ -189,6 +195,24 @@ mod tests {
         let err = anthropic().validate(None).unwrap_err();
         assert_eq!(err, "The API key is required for anthropic");
         assert!(!err.contains("COMPANION"));
+    }
+
+    #[test]
+    fn remembering_is_on_by_default_and_can_be_switched_off() {
+        assert!(Settings::default().remember);
+        assert!(
+            !Settings::default()
+                .to_vars(None)
+                .contains_key("COMPANION_REMEMBER")
+        );
+        let off = Settings {
+            remember: false,
+            ..Settings::default()
+        };
+        assert_eq!(off.to_vars(None)["COMPANION_REMEMBER"], "off");
+        // An older settings file without the field means "yes".
+        let old: Settings = serde_json::from_str(r#"{"provider":"off"}"#).unwrap();
+        assert!(old.remember);
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub struct Moment {
     pub doing: String,
     /// "very sleepy", "a little lonely"...
     pub feelings: Vec<String>,
+    /// What she remembers about the user, one sentence each ("The user's name is Sam."), strongest first.
+    pub remembered: Vec<String>,
 }
 
 /// Roughly four characters per token, then some room for the end of a sentence.
@@ -78,6 +80,15 @@ pub fn build_request(persona: &Persona, moment: &Moment, history: &[Turn], user:
         max = persona.max_reply_chars,
         name = persona.name,
     ));
+    if !moment.remembered.is_empty() {
+        system.push_str(
+            "\n\nThings you remember about the user (use them only when they fit naturally; never list them, and do \
+             not claim to remember anything not listed here):",
+        );
+        for fact in &moment.remembered {
+            system.push_str(&format!("\n- {}", fact.trim()));
+        }
+    }
     for rule in &persona.style {
         system.push_str(&format!("\n- {}", rule.trim()));
     }
@@ -159,6 +170,7 @@ mod tests {
         let moment = Moment {
             doing: "resting on the floor".into(),
             feelings: vec!["very sleepy".into(), "a little lonely".into()],
+            ..Moment::default()
         };
         let req = build_request(&persona(), &moment, &[], "  hi  ");
         assert!(req.system.contains("You are Mio."));
@@ -168,6 +180,29 @@ mod tests {
         assert!(req.system.contains("- Be warm."));
         assert_eq!(req.user, "hi");
         assert!(req.max_tokens >= 24);
+    }
+
+    #[test]
+    fn what_she_remembers_is_listed_and_labelled() {
+        let moment = Moment {
+            remembered: vec![
+                "The user's name is Sam.".into(),
+                "The user likes tea.".into(),
+            ],
+            ..Moment::default()
+        };
+        let req = build_request(&persona(), &moment, &[], "hi");
+        assert!(req.system.contains("remember about the user"));
+        assert!(req.system.contains("- The user's name is Sam."));
+        assert!(
+            req.system
+                .contains("not claim to remember anything not listed")
+        );
+        let none = build_request(&persona(), &Moment::default(), &[], "hi");
+        assert!(
+            !none.system.contains("remember about the user"),
+            "nothing known, nothing said"
+        );
     }
 
     #[test]
