@@ -13,12 +13,14 @@
 //! This crate reads no clock: every call takes `now_ms` (milliseconds since 1970).
 
 pub mod extract;
+pub mod vault;
 
 use extract::{Kind, Learned};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use vault::{Key, KeyKeeper};
 
 pub const VERSION: u32 = 1;
 
@@ -165,9 +167,56 @@ pub enum Change {
     },
 }
 
+/// The sealed file, the wrapped key beside it, and what is needed to use them.
+struct Store {
+    dir: PathBuf,
+    key: Key,
+    keeper: Box<dyn KeyKeeper>,
+}
+
+const SEALED: &str = "memory.enc";
+const KEY_FILE: &str = "memory.key";
+/// The unencrypted file of the previous version, taken over on first start and then removed.
+const PLAIN: &str = "memory.json";
+
+impl Store {
+    fn unwrapped_key(dir: &Path, keeper: &dyn KeyKeeper) -> Option<Key> {
+        let wrapped = fs::read(dir.join(KEY_FILE)).ok()?;
+        Key::from_bytes(&keeper.unwrap(&wrapped).ok()?)
+    }
+
+    fn write_key(&self) -> io::Result<()> {
+        let wrapped = self
+            .keeper
+            .wrap(self.key.bytes())
+            .map_err(io::Error::other)?;
+        write_replacing(&self.dir.join(KEY_FILE), &wrapped)
+    }
+
+    fn read_sealed(&self, key: &Key) -> Option<Data> {
+        let file = fs::read(self.dir.join(SEALED)).ok()?;
+        let data: Data = serde_json::from_slice(&vault::open(key, &file)?).ok()?;
+        (data.version == VERSION).then_some(data)
+    }
+}
+
+/// Writes next to the file first and renames, so a crash cannot leave half of it.
+fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
 pub struct Memory {
     data: Data,
-    path: Option<PathBuf>,
+    store: Option<Store>,
+    /// There is a saved memory that could not be opened. It is left exactly as it is: nothing is learned or written
+    /// until it is unlocked with the recovery key, or the user chooses to forget everything.
+    locked: bool,
     /// When false, nothing new is learned or recorded (what is already there stays).
     enabled: bool,
 }
@@ -181,47 +230,122 @@ impl Memory {
                 next_id: 1,
                 ..Data::default()
             },
-            path: None,
+            store: None,
+            locked: false,
             enabled: true,
         }
     }
 
-    /// Reads the saved memory. A missing file is a new, empty memory. A damaged one, or one from another version, is
-    /// moved aside to `.bad` (never deleted) and an empty memory is started, so she keeps working.
-    pub fn load(path: &Path) -> Self {
+    /// Opens the encrypted memory in `dir`, creating its key on first use. If there is a saved memory that cannot be
+    /// opened, the result is `locked` and the files are not touched. If no key can be protected at all, nothing is
+    /// written and the memory lasts until the program quits.
+    pub fn open(dir: &Path, keeper: Box<dyn KeyKeeper>) -> Self {
         let mut memory = Self::in_memory();
-        memory.path = Some(path.to_path_buf());
-        let Ok(text) = fs::read_to_string(path) else {
-            return memory;
+        let existing = Store::unwrapped_key(dir, keeper.as_ref());
+        // Only "there is no such file" counts as absent. A file we cannot look at must not be written over.
+        let has_sealed = !matches!(dir.join(SEALED).try_exists(), Ok(false));
+        let key = match &existing {
+            Some(key) => key.clone(),
+            None => match Key::random() {
+                Ok(key) => key,
+                Err(_) => return memory,
+            },
         };
-        match serde_json::from_str::<Data>(&text) {
-            Ok(data) if data.version == VERSION => memory.data = data,
-            _ => {
-                let _ = fs::rename(path, path.with_extension("json.bad"));
+        let store = Store {
+            dir: dir.to_path_buf(),
+            key,
+            keeper,
+        };
+        if has_sealed {
+            match existing.and_then(|key| store.read_sealed(&key)) {
+                Some(data) => {
+                    memory.data = data;
+                    // Left over if the takeover below was interrupted.
+                    let _ = fs::remove_file(dir.join(PLAIN));
+                }
+                None => memory.locked = true,
+            }
+            memory.store = Some(store);
+            return memory;
+        }
+        if existing.is_none() {
+            // An unreadable old key has no file to open, but is still kept aside rather than destroyed.
+            let _ = fs::rename(dir.join(KEY_FILE), dir.join("memory.key.bad"));
+            if store.write_key().is_err() {
+                return memory;
             }
         }
+        memory.store = Some(store);
+        memory.take_over_plain(dir);
         memory
     }
 
-    /// Writes the memory next to its file first and renames, so a crash cannot leave half of it.
+    /// Reads the unencrypted file of the previous version, seals it, checks it reads back, and only then removes it.
+    fn take_over_plain(&mut self, dir: &Path) {
+        let plain = dir.join(PLAIN);
+        let Ok(text) = fs::read_to_string(&plain) else {
+            return;
+        };
+        match serde_json::from_str::<Data>(&text) {
+            Ok(data) if data.version == VERSION => self.data = data,
+            _ => {
+                let _ = fs::rename(&plain, dir.join("memory.json.bad"));
+                return;
+            }
+        }
+        let sealed_and_readable = self.save().is_ok()
+            && self
+                .store
+                .as_ref()
+                .is_some_and(|s| s.read_sealed(&s.key).is_some());
+        if sealed_and_readable {
+            let _ = fs::remove_file(&plain);
+        }
+    }
+
+    /// Writes the memory, encrypted. Does nothing while locked.
     pub fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.path else {
+        let Some(store) = self.store.as_ref().filter(|_| !self.locked) else {
             return Ok(());
         };
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
+        let plain = serde_json::to_vec(&self.data).map_err(io::Error::other)?;
+        let sealed = vault::seal(&store.key, &plain).map_err(io::Error::other)?;
+        write_replacing(&store.dir.join(SEALED), &sealed)
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The key to write down, if there is a saved memory that is open.
+    pub fn recovery_key(&self) -> Option<String> {
+        let store = self.store.as_ref().filter(|_| !self.locked)?;
+        Some(store.key.to_recovery())
+    }
+
+    /// Opens a locked memory with the recovery key, and protects that key again for next time.
+    pub fn unlock(&mut self, recovery: &str) -> Result<(), String> {
+        if !self.locked {
+            return Err("her memory is not locked".into());
         }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_string(&self.data).map_err(io::Error::other)?,
-        )?;
-        fs::rename(&tmp, path)
+        let store = self.store.as_mut().ok_or("there is nothing to unlock")?;
+        let key = Key::from_recovery(recovery)
+            .ok_or("that is not a recovery key (64 letters and digits)")?;
+        let data = store
+            .read_sealed(&key)
+            .ok_or("that key does not open her memory")?;
+        store.key = key;
+        store
+            .write_key()
+            .map_err(|e| format!("could not save the key: {e}"))?;
+        self.data = data;
+        self.locked = false;
+        Ok(())
     }
 
     /// Whether this memory is kept in a file (as opposed to only until the program quits).
     pub fn is_saved(&self) -> bool {
-        self.path.is_some()
+        self.store.is_some()
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -236,7 +360,7 @@ impl Memory {
 
     /// Notes what the user just said and what she answered, and learns any facts in it.
     pub fn record(&mut self, now_ms: u64, user: &str, her: &str) -> Vec<Change> {
-        if !self.enabled {
+        if !self.enabled || self.locked {
             return Vec::new();
         }
         self.record_turn(now_ms, user, her);
@@ -248,7 +372,7 @@ impl Memory {
     /// Notes one exchange in the transcript only (no learning). The host uses this when it has already called
     /// `learn` before answering, so that the answer can use what was just said.
     pub fn record_turn(&mut self, now_ms: u64, user: &str, her: &str) {
-        if !self.enabled {
+        if !self.enabled || self.locked {
             return;
         }
         self.data.turns.push(Turn {
@@ -264,7 +388,7 @@ impl Memory {
 
     /// Learns facts from a message without recording a turn.
     pub fn learn(&mut self, now_ms: u64, text: &str) -> Vec<Change> {
-        if !self.enabled {
+        if !self.enabled || self.locked {
             return Vec::new();
         }
         extract::learn_from(text)
@@ -481,8 +605,23 @@ impl Memory {
         true
     }
 
-    /// Deletes everything: facts and transcript.
+    /// Deletes everything: facts, transcript, and any older copies beside them. This also ends a lock, by deleting
+    /// what could not be opened and starting again with a new key.
     pub fn forget_all(&mut self) {
+        if let Some(store) = self.store.as_mut() {
+            for name in [PLAIN, "memory.json.bad", "memory.key.bad"] {
+                let _ = fs::remove_file(store.dir.join(name));
+            }
+            if self.locked
+                && let Ok(key) = Key::random()
+            {
+                store.key = key;
+                // Delete the old file only once the new key is safely stored.
+                if store.write_key().is_ok() && fs::remove_file(store.dir.join(SEALED)).is_ok() {
+                    self.locked = false;
+                }
+            }
+        }
         let next_id = self.data.next_id;
         self.data = Data {
             version: VERSION,
@@ -684,23 +823,126 @@ mod tests {
         assert_ne!(m.all(T0)[0].id, first);
     }
 
+    /// Stands in for the Windows protection: scrambles with a per-"user" byte, and refuses another user's blob.
+    struct TestKeeper(u8);
+
+    impl KeyKeeper for TestKeeper {
+        fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(std::iter::once(self.0)
+                .chain(key.iter().map(|b| b ^ self.0))
+                .collect())
+        }
+
+        fn unwrap(&self, wrapped: &[u8]) -> Result<Vec<u8>, String> {
+            match wrapped.split_first() {
+                Some((user, rest)) if *user == self.0 => {
+                    Ok(rest.iter().map(|b| b ^ self.0).collect())
+                }
+                _ => Err("not yours".into()),
+            }
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("companion-mem-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn open_as(dir: &Path, user: u8) -> Memory {
+        Memory::open(dir, Box::new(TestKeeper(user)))
+    }
+
+    fn files_contain(dir: &Path, needle: &str) -> bool {
+        fs::read_dir(dir).unwrap().any(|entry| {
+            let bytes = fs::read(entry.unwrap().path()).unwrap();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
+    }
+
     #[test]
-    fn it_survives_a_save_a_damaged_file_and_another_version() {
-        let dir = std::env::temp_dir().join(format!("companion-memory-{}", std::process::id()));
-        let path = dir.join("memory.json");
-        let mut m = Memory::load(&path);
+    fn it_survives_a_restart_and_nothing_on_disk_is_readable() {
+        let dir = temp_dir("restart");
+        let mut m = open_as(&dir, 1);
         learned(&mut m, T0, "my name is Sam");
         m.save().unwrap();
-        let back = Memory::load(&path);
+        assert!(!files_contain(&dir, "Sam"));
+        let back = open_as(&dir, 1);
+        assert!(!back.is_locked());
         assert_eq!(back.single("name"), Some("Sam"));
         assert_eq!(back.turn_count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
-        fs::write(&path, "not json").unwrap();
-        assert_eq!(Memory::load(&path).turn_count(), 0);
-        assert!(path.with_extension("json.bad").exists());
+    #[test]
+    fn a_memory_that_cannot_be_opened_is_locked_and_left_alone() {
+        let dir = temp_dir("locked");
+        let mut m = open_as(&dir, 1);
+        learned(&mut m, T0, "my name is Sam");
+        m.save().unwrap();
+        let recovery = m.recovery_key().unwrap();
+        let before = fs::read(dir.join(SEALED)).unwrap();
 
-        fs::write(&path, r#"{"version":99,"nextId":1,"facts":[],"turns":[]}"#).unwrap();
-        assert_eq!(Memory::load(&path).turn_count(), 0);
+        let mut other = open_as(&dir, 2);
+        assert!(other.is_locked());
+        assert!(other.recovery_key().is_none());
+        learned(&mut other, T0, "my name is Kim");
+        assert_eq!(other.turn_count(), 0);
+        other.save().unwrap();
+        assert_eq!(fs::read(dir.join(SEALED)).unwrap(), before, "untouched");
+
+        assert!(other.unlock("nonsense").is_err());
+        assert!(other.unlock(&Key::random().unwrap().to_recovery()).is_err());
+        other.unlock(&recovery).unwrap();
+        assert_eq!(other.single("name"), Some("Sam"));
+        assert!(
+            !open_as(&dir, 2).is_locked(),
+            "the key is protected for this user now"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_file_or_missing_key_locks_and_forget_everything_starts_over() {
+        let dir = temp_dir("damaged");
+        let mut m = open_as(&dir, 1);
+        learned(&mut m, T0, "my name is Sam");
+        m.save().unwrap();
+        fs::remove_file(dir.join(KEY_FILE)).unwrap();
+        assert!(open_as(&dir, 1).is_locked());
+        fs::write(dir.join(SEALED), "junk").unwrap();
+        let mut m = open_as(&dir, 1);
+        assert!(m.is_locked());
+        m.forget_all();
+        assert!(!m.is_locked());
+        learned(&mut m, T0, "my name is Kim");
+        m.save().unwrap();
+        assert_eq!(open_as(&dir, 1).single("name"), Some("Kim"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_plain_file_is_taken_over_and_removed() {
+        let dir = temp_dir("takeover");
+        let mut old = Memory::in_memory();
+        learned(&mut old, T0, "my name is Sam");
+        fs::write(dir.join(PLAIN), serde_json::to_string(&old.data).unwrap()).unwrap();
+        let m = open_as(&dir, 1);
+        assert_eq!(m.single("name"), Some("Sam"));
+        assert!(!dir.join(PLAIN).exists());
+        assert!(!files_contain(&dir, "Sam"));
+        assert_eq!(open_as(&dir, 1).single("name"), Some("Sam"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_plain_file_is_set_aside_not_deleted() {
+        let dir = temp_dir("badplain");
+        fs::write(dir.join(PLAIN), "not json").unwrap();
+        let m = open_as(&dir, 1);
+        assert_eq!(m.turn_count(), 0);
+        assert!(dir.join("memory.json.bad").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

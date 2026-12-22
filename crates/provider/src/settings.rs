@@ -26,6 +26,10 @@ pub struct Settings {
     pub price_out: Option<f64>,
     /// Whether she keeps what you talk about (the transcript and the facts she picks out of it).
     pub remember: bool,
+    /// Letting go of her drops her to the taskbar or a window. Off: she stays where she is let go.
+    pub gravity: bool,
+    /// The life simulation: discontinued (ADR-0036), kept as a switch that is off.
+    pub life_simulation: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +42,8 @@ impl Default for Settings {
             price_in: None,
             price_out: None,
             remember: true,
+            gravity: false,
+            life_simulation: false,
         }
     }
 }
@@ -61,6 +67,12 @@ impl Settings {
         put("COMPANION_BASE_URL", &self.base_url);
         if !self.remember {
             put("COMPANION_REMEMBER", "off");
+        }
+        if self.gravity {
+            put("COMPANION_GRAVITY", "on");
+        }
+        if self.life_simulation {
+            put("COMPANION_LIFE", "on");
         }
         if let Some(v) = self.monthly_cap_usd {
             put("COMPANION_BUDGET_USD", &v.to_string());

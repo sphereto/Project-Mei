@@ -46,7 +46,7 @@ function showMeter(view: AiView): void {
 function showEmptyNote(): void {
   const note = document.createElement("div");
   note.className = "empty";
-  note.textContent = "Say hello. She answers in her own words, and she may speak up on her own too.";
+  note.textContent = "Say hello. She answers in her own words.";
   log.append(note);
 }
 
@@ -248,6 +248,10 @@ function factRow(fact: FactView, faded: boolean, act: (action: "forget" | "resto
 function fillMemory(view: MemoryView, act: (action: "forget" | "restore", id: number) => void): void {
   $<HTMLInputElement>("remembering").checked = view.enabled;
   $<HTMLElement>("memnote").textContent = memoryNote(view);
+  $<HTMLElement>("lockedbox").hidden = !view.locked;
+  $<HTMLElement>("knownbox").hidden = view.locked;
+  memoryPanel.dataset["locked"] = String(view.locked);
+  $<HTMLElement>("recoverybox").hidden = view.locked || !view.saved;
   const { active, faded } = splitFacts(view);
   const known = $<HTMLUListElement>("known");
   known.replaceChildren(...active.map((f) => factRow(f, false, act)));
@@ -283,7 +287,37 @@ async function setUpMemory(): Promise<void> {
     forgetAll.textContent = FORGET_ALL_LABEL;
     forgetAll.classList.remove("danger");
   };
+  // The key is on screen only between asking for it and leaving the panel.
+  const keyText = $<HTMLElement>("keytext");
+  const hideKey = (): void => {
+    keyText.textContent = "";
+    keyText.hidden = true;
+  };
+  $<HTMLButtonElement>("showkey").addEventListener("click", () => {
+    invoke<MemoryView>("memory_edit", { action: "recoveryKey", id: null })
+      .then((view) => {
+        if (!view.recoveryKey) return;
+        keyText.textContent = `${view.recoveryKey}\nWrite this down and keep it somewhere else. It opens her memory if Windows cannot.`;
+        keyText.style.whiteSpace = "pre-line";
+        keyText.hidden = false;
+      })
+      .catch(failed);
+  });
+  $<HTMLButtonElement>("unlock").addEventListener("click", () => {
+    const input = $<HTMLInputElement>("unlockkey");
+    invoke<MemoryView>("memory_edit", { action: "unlock", id: null, key: input.value })
+      .then((view) => {
+        show(view);
+        memMsg.textContent = view.problem ?? "Unlocked.";
+        if (!view.problem) {
+          input.value = "";
+          showEarlier(view);
+        }
+      })
+      .catch(failed);
+  });
   const toggle = (open: boolean): void => {
+    hideKey();
     memoryPanel.classList.toggle("open", open);
     memoryBtn.setAttribute("aria-expanded", String(open));
     memMsg.textContent = "";
@@ -308,7 +342,9 @@ async function setUpMemory(): Promise<void> {
   // Wiping everything takes two clicks: the first asks, the second (within five seconds) does it.
   forgetAll.addEventListener("click", () => {
     if (!forgetAll.classList.contains("danger")) {
-      forgetAll.textContent = "Really forget everything?";
+      // While locked this destroys what a recovery key could still have opened, so say that.
+      forgetAll.textContent =
+        memoryPanel.dataset["locked"] === "true" ? "Delete the locked memory for good?" : "Really forget everything?";
       forgetAll.classList.add("danger");
       forgetAllTimer = window.setTimeout(resetForgetAll, 5000);
       return;
@@ -324,5 +360,31 @@ async function setUpMemory(): Promise<void> {
 
 if ("__TAURI_INTERNALS__" in window) void setUpMemory();
 else memoryBtn.hidden = true;
+
+// ---- how she behaves -------------------------------------------------------------------------------
+
+async function setUpHer(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const gravity = $<HTMLInputElement>("gravity");
+  const life = $<HTMLInputElement>("life");
+  const message = $<HTMLElement>("hermsg");
+  const load = async (): Promise<void> => {
+    const view = await invoke<{ gravity: boolean; lifeSimulation: boolean; canSave: boolean }>("her_get");
+    gravity.checked = view.gravity;
+    life.checked = view.lifeSimulation;
+    message.textContent = view.canSave ? "" : "This run does not save these choices.";
+  };
+  // Each box applies as soon as it is ticked; there is no Save button for these.
+  const apply = (): void => {
+    invoke("her_set", { gravity: gravity.checked, lifeSimulation: life.checked }).catch((error) => {
+      message.textContent = String(error);
+    });
+  };
+  gravity.addEventListener("change", apply);
+  life.addEventListener("change", apply);
+  await load();
+}
+
+if ("__TAURI_INTERNALS__" in window) void setUpHer();
 
 void start();

@@ -25,9 +25,9 @@ supersede them with a new ADR.
 | 0007 | Stage: transparent overlay, monitor-sized, native hit-map | Accepted (provisional) |
 | 0008 | Single monitor in v1 | Accepted |
 | 0009 | Companion window; docking is placement | Accepted (provisional) |
-| 0010 | Simulation: three levels, lazy analytic time, determinism | Accepted (provisional) |
-| 0011 | Personality development is gated, bounded and journaled | Accepted (provisional) |
-| 0012 | Activity engine: data-driven, event-driven selection | Accepted (provisional) |
+| 0010 | Simulation: three levels, lazy analytic time, determinism | Superseded by ADR-0036 |
+| 0011 | Personality development is gated, bounded and journaled | Superseded by ADR-0036 |
+| 0012 | Activity engine: data-driven, event-driven selection | Superseded by ADR-0036 |
 | 0013 | Memory lifecycle with archive status; no automatic deletion | Accepted (provisional) |
 | 0014 | Perception is local triage; Aware by default; no continuous screenshots | Accepted |
 | 0015 | Permission broker with perceive, act and egress families | Accepted (provisional) |
@@ -43,7 +43,7 @@ supersede them with a new ADR.
 | 0025 | Private repository, CI strategy and security tooling | Accepted (by default) |
 | 0026 | Public-release readiness constraints | Proposed |
 | 0027 | Animation authored by you; semantic slots; validation | Accepted |
-| 0028 | Default character presence and initiative profile | Accepted (by default) |
+| 0028 | Default character presence and initiative profile | Superseded by ADR-0036 |
 | 0029 | This laptop is the performance floor | Superseded by ADR-0035 |
 | 0030 | A mock and record-replay provider for development | Accepted (by default) |
 | 0031 | Development model and shipped model are separate | Accepted |
@@ -51,3 +51,4 @@ supersede them with a new ADR.
 | 0033 | Graphics presets (Potato, Low, Medium, High, Max) and render tiers | Superseded by ADR-0035 |
 | 0034 | Development-only tolerance for VRM 0.x | Proposed |
 | 0035 | Lean delivery: no hardware gating, no measurement ceremony | Accepted |
+| 0036 | A desktop mate and assistant; life simulation discontinued | Accepted |

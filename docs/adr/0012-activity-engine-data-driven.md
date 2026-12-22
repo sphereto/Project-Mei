@@ -1,5 +1,5 @@
 # ADR-0012: Activity engine: data-driven, event-driven selection
-Status: Accepted (provisional)
+Status: Superseded by ADR-0036
 Date: 2026-12-16
 Supersedes / Related: v0.3 section 8
 

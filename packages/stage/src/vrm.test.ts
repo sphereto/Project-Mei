@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { VrmCharacter } from "./vrm";
 import { NEUTRAL, type Emote } from "./reactions";
@@ -203,5 +203,50 @@ describe("VrmCharacter resting and reacting", () => {
     const character = await VrmCharacter.fromBuffer(loadFixture());
     character.update(input({ emote: { expression: "angry", weight: 1, headYaw: 0.3, headPitch: 0, bob: 0 } }));
     expect(bone(character, "head").rotation.y).toBeGreaterThan(0.1);
+  });
+});
+
+describe("the model she ships with (VRM 0.x)", () => {
+  it("stands with her arms down, not up", async () => {
+    // It has textures, which the loader decodes through browser globals. Node has none; the pose does not need them.
+    vi.stubGlobal("self", globalThis);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const file = readFileSync(new URL("../../../characters/default-maid/model.vrm", import.meta.url));
+    const bytes = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
+    const character = await VrmCharacter.fromBuffer(bytes);
+    character.update({
+      dt: 1 / 60,
+      time: 0,
+      gaze: { yaw: 0, pitch: 0 },
+      blink: 0,
+      breath: 0,
+      lookTarget: new THREE.Vector3(0, 1, 3),
+      walk: { blend: 0, phase: 0 },
+      sit: 0,
+      ...CALM,
+    });
+    // Arm segments run downward: each starts higher than it ends.
+    const arms = character.segments().filter((s) => Math.abs(s.a.x) > 0.08 && s.a.y > 0.8 && s.radius < 0.08);
+    expect(arms.length).toBeGreaterThanOrEqual(4);
+    for (const arm of arms) expect(arm.b.y).toBeLessThan(arm.a.y);
+
+    // Its surprised face is a custom one with a capital letter; a startled reaction has to reach it.
+    const manager = (character as unknown as { vrm: { expressionManager: { getValue(n: string): number | null } } }).vrm
+      .expressionManager;
+    character.update({
+      dt: 1 / 60,
+      time: 0,
+      gaze: { yaw: 0, pitch: 0 },
+      blink: 0,
+      breath: 0,
+      lookTarget: new THREE.Vector3(0, 1, 3),
+      walk: { blend: 0, phase: 0 },
+      sit: 0,
+      ...CALM,
+      emote: { ...NEUTRAL, expression: "surprised", weight: 0.7 },
+    });
+    expect(manager.getValue("Surprised")).toBeCloseTo(0.7, 5);
+    quiet.mockRestore();
+    vi.unstubAllGlobals();
   });
 });

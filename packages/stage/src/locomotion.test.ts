@@ -128,3 +128,28 @@ describe("windows", () => {
     expect(poseAt(sit, 0)).toMatchObject({ x: 600, y: 450, mode: "perched", perch: { windowId: 7, relX: 300 } });
   });
 });
+
+describe("staying where she is left", () => {
+  const float = { type: "float", fromX: 400, x: 400, y: 300, startMs: 1000 } as const;
+
+  it("dips a little after being let go and comes back to exactly that spot", () => {
+    expect(poseAt(float, 1000).y).toBe(300);
+    expect(poseAt(float, 1120).y).toBeLessThan(285);
+    expect(poseAt(float, 1370).y).toBeGreaterThan(300);
+    expect(poseAt(float, 5000)).toMatchObject({ x: 400, y: 300, mode: "free", walking: false });
+  });
+
+  it("does not sink below the floor, and glides when coming out of hiding", () => {
+    expect(poseAt({ ...float, y: 0 }, 1120).y).toBe(0);
+    const out = { ...float, fromX: -100, x: 200 };
+    expect(poseAt(out, 1000).x).toBe(-100);
+    expect(poseAt(out, 1250).x).toBeCloseTo(50);
+    expect(poseAt(out, 2000).x).toBe(200);
+  });
+
+  it("keeps her height while reacting or hiding", () => {
+    expect(poseAt({ type: "react", x: 1, y: 250, kind: "pat", startMs: 0, durationMs: 100 }, 10).y).toBe(250);
+    const hide = { type: "hide", side: "left", hiddenX: -1, peekX: 1, peeking: false, y: 120 } as const;
+    expect(poseAt(hide, 0).y).toBe(120);
+  });
+});

@@ -18,12 +18,14 @@ export type Side = "left" | "right";
 export type Directive =
   | { type: "goTo"; fromX: number; toX: number; speedPxPerS: number; startMs: number }
   | { type: "stand"; x: number }
+  /** Where the user left her; above the floor when `y` > 0. */
+  | { type: "float"; fromX: number; x: number; y: number; startMs: number }
   | { type: "held"; x: number }
   | { type: "fall"; x: number; fromY: number; toY: number; gravityPxPerS2: number; startMs: number }
   | { type: "perch"; windowId: number; relX: number; x: number; y: number }
-  | { type: "hide"; side: Side; hiddenX: number; peekX: number; peeking: boolean }
+  | { type: "hide"; side: Side; hiddenX: number; peekX: number; peeking: boolean; y?: number }
   | { type: "settle"; x: number; pose: SettlePose }
-  | { type: "react"; x: number; kind: string; startMs: number; durationMs: number };
+  | { type: "react"; x: number; kind: string; startMs: number; durationMs: number; y?: number };
 
 /** Sitting down on the floor to rest, or curled up asleep. */
 export type SettlePose = "sit" | "sleep";
@@ -68,7 +70,7 @@ export interface EngineEvent {
 export interface Pose {
   /** Position along the floor, in Stage pixels. */
   x: number;
-  /** Height of her feet above the floor, in Stage pixels (nonzero only while falling). */
+  /** Height of her feet above the floor, in Stage pixels. */
   y: number;
   walking: boolean;
   /** -1 walking left, 1 walking right, 0 standing. While hiding: the way she faces (toward the screen). */
@@ -85,6 +87,20 @@ export interface Pose {
   react: { kind: string; elapsedMs: number; durationMs: number } | null;
 }
 
+/** The little drop and spring-back after she is let go: how deep, how long one swing, how fast it dies. */
+const SETTLE_DIP_PX = 34;
+const SETTLE_SWING_S = 0.5;
+const SETTLE_FADE_S = 0.25;
+const SETTLE_END_S = 1.3;
+/** Coming out of hiding takes this long. */
+const GLIDE_S = 0.5;
+
+/** Height offset (negative is down) this many seconds after being let go. It starts and ends at zero. */
+export function settleOffset(seconds: number): number {
+  if (seconds <= 0 || seconds >= SETTLE_END_S) return 0;
+  return -SETTLE_DIP_PX * Math.exp(-seconds / SETTLE_FADE_S) * Math.sin((2 * Math.PI * seconds) / SETTLE_SWING_S);
+}
+
 /** Position, and whether she is still walking, at an engine time. */
 export function poseAt(directive: Directive, engineMs: number): Pose {
   const base = {
@@ -98,11 +114,19 @@ export function poseAt(directive: Directive, engineMs: number): Pose {
     react: null as Pose["react"],
   };
   if (directive.type === "stand") return { ...base, x: directive.x };
+  if (directive.type === "float") {
+    const t = Math.max(0, (engineMs - directive.startMs) / 1000);
+    const k = Math.min(1, t / GLIDE_S);
+    const x = directive.fromX + (directive.x - directive.fromX) * k * k * (3 - 2 * k);
+    // On the floor there is nowhere to dip to.
+    const y = directive.y > 0 ? Math.max(0, directive.y + settleOffset(t)) : 0;
+    return { ...base, x, y };
+  }
   if (directive.type === "held") return { ...base, x: directive.x, mode: "held" };
   if (directive.type === "settle") return { ...base, x: directive.x, settle: directive.pose };
   if (directive.type === "react") {
     const elapsedMs = Math.max(0, engineMs - directive.startMs);
-    return { ...base, x: directive.x, react: { kind: directive.kind, elapsedMs, durationMs: directive.durationMs } };
+    return { ...base, x: directive.x, y: directive.y ?? 0, react: { kind: directive.kind, elapsedMs, durationMs: directive.durationMs } };
   }
   if (directive.type === "fall") {
     const t = Math.max(0, (engineMs - directive.startMs) / 1000);
@@ -122,6 +146,7 @@ export function poseAt(directive: Directive, engineMs: number): Pose {
     return {
       ...base,
       x: directive.peeking ? directive.peekX : directive.hiddenX,
+      y: directive.y ?? 0,
       direction: directive.side === "left" ? 1 : -1,
       mode: "hidden",
       peeking: directive.peeking,

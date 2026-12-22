@@ -8,6 +8,7 @@
 use brain::life::{self, Loaded};
 use brain::{ActivitiesProfile, BodyView, Brain, Event, Floor, Perch};
 use memory::Memory;
+use memory::vault::KeyKeeper;
 use provider::ai::{Ai, Begin};
 use provider::budget::{Budget, BudgetConfig, Status};
 use provider::http::HttpProvider;
@@ -72,6 +73,8 @@ enum Command {
         op: MemoryOp,
         reply: Sender<MemoryView>,
     },
+    /// Her behaviour switches changed (see `Mode`).
+    Mode(Mode),
     /// The AI settings changed: build the provider again.
     Reconfigure,
     /// The chat window wants to show the AI state and the budget meter.
@@ -115,6 +118,13 @@ impl EngineHandle {
     pub fn chat(&self, text: String) -> Result<(), String> {
         self.commands
             .send(Command::Chat { text })
+            .map_err(|_| "the engine has stopped".to_string())
+    }
+
+    /// Applies the behaviour switches. Does not wait.
+    pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
+        self.commands
+            .send(Command::Mode(mode))
             .map_err(|_| "the engine has stopped".to_string())
     }
 
@@ -187,8 +197,15 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
     let settings_file = settings_path(&app, fixed_seed.is_some());
     // Until a Stage reports the real screen, assume a common one. The first attach replaces it.
     let floor = Floor::new(0.0, 1600.0);
-    let (mut brain, base_ms) =
-        start_brain(&sim_profile, &activities, seed, floor, life_path.as_deref());
+    let mode = Mode::from_vars(&current_settings(settings_file.as_deref()));
+    let (mut brain, base_ms) = start_brain(
+        &sim_profile,
+        &activities,
+        seed,
+        floor,
+        life_path.as_deref(),
+        mode,
+    );
     let persist = life_path.map(|path| Persist { path, activities });
     let (commands, inbox) = mpsc::channel();
     // Building the AI again (after the settings changed) must give the same result as the first time, so the
@@ -203,10 +220,13 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
     };
     // Her memory sits beside the settings and follows the same rule: a development run with a fixed seed keeps it only
     // in memory unless `COMPANION_DATA_DIR` says where to put it.
-    let memory = match settings_file.as_ref() {
-        Some(path) => Memory::load(&path.with_file_name("memory.json")),
+    let memory = match settings_file.as_ref().and_then(|path| path.parent()) {
+        Some(dir) => Memory::open(dir, Box::new(WindowsKeeper)),
         None => Memory::in_memory(),
     };
+    if memory.is_locked() {
+        eprintln!("warning: her saved memory could not be opened; it is left as it is");
+    }
     let mut services = Services {
         rebuild,
         memory,
@@ -280,12 +300,40 @@ pub fn current_settings(path: Option<&std::path::Path>) -> HashMap<String, Strin
     vars
 }
 
+/// How she behaves on the desktop. Both are off unless switched on (ADR-0036).
+#[derive(Debug, Clone, Copy)]
+pub struct Mode {
+    /// The discontinued life simulation: she wanders, rests and sleeps on her own.
+    pub life: bool,
+    /// Letting go of her drops her to the taskbar or a window.
+    pub gravity: bool,
+}
+
+impl Mode {
+    fn from_vars(vars: &HashMap<String, String>) -> Self {
+        let on = |name: &str| {
+            matches!(
+                vars.get(name).map(String::as_str),
+                Some("on" | "1" | "true" | "yes")
+            )
+        };
+        Self {
+            life: on("COMPANION_LIFE"),
+            gravity: on("COMPANION_GRAVITY"),
+        }
+    }
+}
+
 /// What the memory browser can ask for.
 pub enum MemoryOp {
     View,
     Forget(u64),
     Restore(u64),
     ForgetAll,
+    /// Show the key to write down.
+    RecoveryKey,
+    /// Open a locked memory with that key.
+    Unlock(String),
 }
 
 #[derive(Serialize)]
@@ -317,6 +365,14 @@ pub struct MemoryView {
     facts: Vec<FactView>,
     recent: Vec<TurnView>,
     turn_count: usize,
+    /// There is a saved memory that could not be opened.
+    locked: bool,
+    /// Whether the key on disk is actually protected (only on Windows).
+    protected: bool,
+    /// Filled only when it was asked for.
+    recovery_key: Option<String>,
+    /// Why the last action did not work.
+    problem: Option<String>,
 }
 
 /// How many recent exchanges the chat window may show when it opens.
@@ -342,10 +398,27 @@ impl Services {
     }
 }
 
+/// Protects the memory key with the Windows data protection service (a pass-through elsewhere).
+struct WindowsKeeper;
+
+impl KeyKeeper for WindowsKeeper {
+    fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, String> {
+        platform_win::protect::protect(key)
+    }
+
+    fn unwrap(&self, wrapped: &[u8]) -> Result<Vec<u8>, String> {
+        platform_win::protect::unprotect(wrapped)
+    }
+}
+
 fn memory_view(memory: &Memory, now: u64) -> MemoryView {
     MemoryView {
         enabled: memory.enabled(),
         saved: memory.is_saved(),
+        locked: memory.is_locked(),
+        protected: platform_win::protect::is_protected(),
+        recovery_key: None,
+        problem: None,
         facts: memory
             .all(now)
             .into_iter()
@@ -564,6 +637,7 @@ fn start_brain(
     seed: u64,
     floor: Floor,
     life_path: Option<&std::path::Path>,
+    mode: Mode,
 ) -> (Brain, u64) {
     if let Some(path) = life_path {
         match life::load(path, activities) {
@@ -571,6 +645,7 @@ fn start_brain(
                 let away = life::away_ms(file.saved_at_unix_ms, unix_ms());
                 match Brain::restore(sim_profile.clone(), activities.clone(), file.brain) {
                     Ok(mut brain) => {
+                        brain.configure(mode.life, mode.gravity);
                         brain.resume_after_absence(away);
                         if crate::logging() {
                             eprintln!("[engine] resumed her life (away {} min)", away / 60_000);
@@ -588,7 +663,8 @@ fn start_brain(
             Loaded::Fresh => {}
         }
     }
-    let (brain, _first) = Brain::new(sim_profile.clone(), activities.clone(), seed, floor);
+    let (mut brain, _first) = Brain::new(sim_profile.clone(), activities.clone(), seed, floor);
+    brain.set_mode(0, mode.life, mode.gravity);
     (brain, 0)
 }
 
@@ -678,6 +754,14 @@ fn run(
             let _ = reply.send(());
             return;
         }
+        if let Some(Command::Mode(mode)) = command {
+            if let Some(event) = brain.set_mode(now_ms(), mode.life, mode.gravity) {
+                let _ = announce(app, event);
+            }
+            fast_surfaces.store(brain.wants_fast_surfaces(), Ordering::Relaxed);
+            save_life(brain, &persist);
+            continue;
+        }
         if let Some(Command::Body(body)) = command {
             let now = now_ms();
             let event = match body {
@@ -687,6 +771,10 @@ fn run(
                 BodyEvent::Pat => brain.pat(now),
                 BodyEvent::PointerNear { near } => brain.pointer_near(now, near),
             };
+            // Where she was put is worth keeping at once, not at the next periodic save.
+            if matches!(body, BodyEvent::Drop { .. }) {
+                save_life(brain, &persist);
+            }
             if let Some(event) = event {
                 if crate::logging() {
                     eprintln!(
@@ -763,8 +851,21 @@ fn run(
             {
                 state.ai.forget_history();
             }
+            let mut recovery_key = None;
+            let mut problem = None;
             let changed = match op {
                 MemoryOp::View => false,
+                MemoryOp::RecoveryKey => {
+                    recovery_key = services.memory.recovery_key();
+                    false
+                }
+                MemoryOp::Unlock(key) => match services.memory.unlock(&key) {
+                    Ok(()) => true,
+                    Err(why) => {
+                        problem = Some(why);
+                        false
+                    }
+                },
                 MemoryOp::Forget(id) => services.memory.forget(id),
                 MemoryOp::Restore(id) => services.memory.restore(id, now),
                 MemoryOp::ForgetAll => {
@@ -775,7 +876,10 @@ fn run(
             if changed {
                 after_memory_change(brain, &services.memory, now);
             }
-            let _ = reply.send(memory_view(&services.memory, now));
+            let mut view = memory_view(&services.memory, now);
+            view.recovery_key = recovery_key;
+            view.problem = problem;
+            let _ = reply.send(view);
         } else if let Some(Command::Reconfigure) = command {
             // The old worker ends by itself when its mailbox is dropped with the old state. An answer it was still
             // working on arrives as a reply to a question the new state never asked, which is harmless.

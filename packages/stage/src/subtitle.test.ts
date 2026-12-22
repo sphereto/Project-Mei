@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeSubtitle, subtitleAlpha, wrapText } from "./subtitle";
+import { placeBubble, subtitleAlpha, wrapText } from "./subtitle";
 
 // Every character is 10 px wide.
 const measure = (s: string) => s.length * 10;
@@ -38,26 +38,28 @@ describe("subtitleAlpha", () => {
   });
 });
 
-describe("placeSubtitle", () => {
+describe("placeBubble", () => {
   const stage = { width: 1000, height: 600 };
   const box = { width: 200, height: 60 };
-  const options = { gap: 70, margin: 12 };
+  const options = { gap: 50, margin: 12 };
 
-  it("centers the box above her head", () => {
-    expect(placeSubtitle({ x: 500, y: 300 }, box, stage, options)).toEqual({ x: 400, y: 170 });
+  it("sits beside her head, on the side with more room", () => {
+    expect(placeBubble({ x: 300, y: 300 }, box, stage, options)).toEqual({ x: 350, y: 261, side: "right" });
+    expect(placeBubble({ x: 700, y: 300 }, box, stage, options)).toEqual({ x: 450, y: 261, side: "left" });
   });
 
-  it("goes below her head when there is no room above", () => {
-    expect(placeSubtitle({ x: 500, y: 100 }, box, stage, options)).toEqual({ x: 400, y: 170 });
+  it("keeps its side while that still fits, and moves across when it no longer does", () => {
+    expect(placeBubble({ x: 600, y: 300 }, box, stage, options, "right").side).toBe("right");
+    expect(placeBubble({ x: 900, y: 300 }, box, stage, options, "right").side).toBe("left");
   });
 
-  it("stays inside the Stage at both sides", () => {
-    expect(placeSubtitle({ x: 20, y: 300 }, box, stage, options).x).toBe(12);
-    expect(placeSubtitle({ x: 990, y: 300 }, box, stage, options).x).toBe(1000 - 12 - 200);
+  it("goes above her on a Stage too narrow for either side", () => {
+    const narrow = { width: 300, height: 600 };
+    expect(placeBubble({ x: 150, y: 300 }, box, narrow, options)).toEqual({ x: 50, y: 190, side: "above" });
   });
 
-  it("stays inside the Stage at the bottom too", () => {
-    const placed = placeSubtitle({ x: 500, y: 10 }, box, stage, options);
-    expect(placed.y + box.height).toBeLessThanOrEqual(stage.height - 12);
+  it("stays inside the Stage", () => {
+    expect(placeBubble({ x: 300, y: 10 }, box, stage, options).y).toBe(12);
+    expect(placeBubble({ x: 300, y: 599 }, box, stage, options).y).toBeLessThanOrEqual(600 - 12 - 60);
   });
 });

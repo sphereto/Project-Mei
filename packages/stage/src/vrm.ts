@@ -48,9 +48,15 @@ export class VrmCharacter implements Character {
   /** Where the hips sit when standing, so the walk bob can be added to it. */
   private readonly hipsRestY: number | null;
   readonly seatOffsetM: number;
+  /**
+   * The pose numbers below are written for VRM 1.0. A 0.x model faces the other way inside, so its bones read
+   * rotations about x and z mirrored (arms would go up instead of down). This is -1 for 0.x, 1 otherwise.
+   */
+  private readonly mirror: 1 | -1;
 
   private constructor(private readonly vrm: VRM, label: string) {
     this.label = label;
+    this.mirror = (vrm.meta as { metaVersion?: string }).metaVersion === "0" ? -1 : 1;
     this.root.add(vrm.scene);
     this.root.add(this.lookAtTarget);
     if (vrm.lookAt) vrm.lookAt.target = this.lookAtTarget;
@@ -123,16 +129,46 @@ export class VrmCharacter implements Character {
     const chest = humanoid.getNormalizedBoneNode("chest") ?? spine;
     if (chest) chest.rotation.x = -input.breath * 0.015 + (chest === spine ? SLUMP_SPINE * slump : 0);
 
+    if (this.mirror === -1) this.mirrorPose();
+
     this.lookAtTarget.position.copy(input.lookTarget);
     this.root.worldToLocal(this.lookAtTarget.position);
     expressionManager?.setValue("blink", input.blink);
-    for (const name of EXPRESSIONS) expressionManager?.setValue(name, name === emote.expression ? emote.weight : 0);
+    for (const name of EXPRESSIONS) {
+      // VRM 0.x has no standard "surprised" face; models that have one carry it as a custom "Surprised".
+      const custom = name.charAt(0).toUpperCase() + name.slice(1);
+      const own = expressionManager?.getExpression?.(custom) ? custom : name;
+      expressionManager?.setValue(own, name === emote.expression ? emote.weight : 0);
+    }
 
     // Advance physics in small steps. One long step (a slow render tier, a stalled frame) makes spring bones
     // overshoot wildly, and a huge one can fling the hair.
     const elapsed = Math.min(input.dt, MAX_PHYSICS_ELAPSED_S);
     const steps = Math.max(1, Math.ceil(elapsed / MAX_PHYSICS_STEP_S));
     for (let i = 0; i < steps; i++) this.vrm.update(elapsed / steps);
+  }
+
+  /** Flips x and z on every bone `update` poses. All of them are set afresh each frame, so this never adds up. */
+  private mirrorPose(): void {
+    const posed: VRMHumanBoneName[] = [
+      "head",
+      "neck",
+      "spine",
+      "chest",
+      "leftUpperArm",
+      "rightUpperArm",
+      "leftUpperLeg",
+      "rightUpperLeg",
+      "leftLowerLeg",
+      "rightLowerLeg",
+    ];
+    // A set, because a model without a chest must not have its spine flipped twice.
+    const nodes = new Set(posed.map((name) => this.vrm.humanoid.getNormalizedBoneNode(name)));
+    for (const node of nodes) {
+      if (!node) continue;
+      node.rotation.x = -node.rotation.x;
+      node.rotation.z = -node.rotation.z;
+    }
   }
 
   /**

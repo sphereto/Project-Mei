@@ -65,16 +65,35 @@
       #memory .note { font-size: 12px; color: var(--muted); margin: 2px 0 10px; }
       #memory .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
       #memory .actions button { padding: 7px 14px; }
+      #lockedbox input { width: 100%; box-sizing: border-box; margin-bottom: 6px; }
+      #recoverybox { margin-top: 10px; }
+      #keytext { user-select: all; overflow-wrap: anywhere; font-family: monospace; }
+      #lockedbox button, #recoverybox button { padding: 5px 12px; background: transparent; color: var(--muted); border: 1px solid var(--line); }
       #memory .actions .quiet { background: transparent; color: var(--muted); border: 1px solid var(--line); }
       #memory .actions .danger { background: var(--accent); color: #fff; }
       .line.earlier { opacity: 0.55; }
       .divider { align-self: center; font-size: 11px; color: var(--muted); margin: 2px 0; }
+      #settings h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      #settings h3:first-child { margin-top: 0; }
+      #settings .switch { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 14px; }
+      #settings .switch input { flex: none; width: auto; }
+      #settings summary { font-size: 13px; color: var(--muted); cursor: pointer; }
       button:disabled { opacity: 0.5; cursor: default; }
     </style>
   </head>
   <body>
-    <header><button id="memorybtn" type="button" aria-expanded="false" aria-controls="memory" class="quiethead">Memory</button><button id="gear" type="button" aria-expanded="false" aria-controls="settings">AI settings</button></header>
-    <section id="settings" aria-label="AI settings">
+    <header><button id="memorybtn" type="button" aria-expanded="false" aria-controls="memory" class="quiethead">Memory</button><button id="gear" type="button" aria-expanded="false" aria-controls="settings">Settings</button></header>
+    <section id="settings" aria-label="Settings">
+      <h3>Her</h3>
+      <label class="switch"><input id="gravity" type="checkbox" /> Fall to the taskbar or windows when I let go</label>
+      <p class="note">Off: she stays wherever you leave her.</p>
+      <details>
+        <summary>Discontinued</summary>
+        <label class="switch"><input id="life" type="checkbox" /> Life simulation</label>
+        <p class="note">She wanders, rests and sleeps on her own. No longer developed.</p>
+      </details>
+      <div id="hermsg" class="note" role="status"></div>
+      <h3>AI</h3>
       <label for="provider">Service</label>
       <select id="provider">
         <option value="off">Off: she answers in her own words</option>
@@ -106,11 +125,22 @@
     <section id="memory" aria-label="What she remembers">
       <label class="switch"><input id="remembering" type="checkbox" /> Remember what we talk about</label>
       <p id="memnote" class="note"></p>
-      <h3>She knows</h3>
-      <ul id="known"></ul>
+      <div id="knownbox">
+        <h3>She knows</h3>
+        <ul id="known"></ul>
+      </div>
       <div id="fadedbox">
         <h3>Faded (kept, but she is not using them)</h3>
         <ul id="faded"></ul>
+      </div>
+      <div id="lockedbox" hidden>
+        <p class="note">If you wrote down her recovery key, type it here.</p>
+        <input id="unlockkey" type="text" autocomplete="off" spellcheck="false" aria-label="Recovery key" />
+        <button id="unlock" type="button" class="quiet">Unlock</button>
+      </div>
+      <div id="recoverybox">
+        <button id="showkey" type="button" class="quiet">Show recovery key</button>
+        <p id="keytext" class="note" hidden></p>
       </div>
       <div class="actions">
         <button id="forgetall" type="button" class="quiet">Forget everything</button>

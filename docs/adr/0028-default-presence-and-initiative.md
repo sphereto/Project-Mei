@@ -1,5 +1,5 @@
 # ADR-0028: Default character presence and initiative profile
-Status: Accepted (by default)
+Status: Superseded by ADR-0036
 Date: 2026-12-16
 Supersedes / Related: v0.3 sections 11.6, 12.3; amended before acceptance for visible sleeping
 

@@ -114,6 +114,16 @@ pub enum Directive {
         /// Engine time (ms) at which she set off.
         start_ms: u64,
     },
+    /// Where the user left her: standing still at this spot, in the air if `y` is above zero. Just after she is let
+    /// go (`start_ms`) the Stage gives her a small drop and spring-back; `from_x` differs from `x` when she is coming
+    /// out of hiding and should glide over.
+    #[serde(rename_all = "camelCase")]
+    Float {
+        from_x: f64,
+        x: f64,
+        y: f64,
+        start_ms: u64,
+    },
     /// Stop and stand here, facing the user.
     #[serde(rename_all = "camelCase")]
     Stand { x: f64 },
@@ -141,6 +151,9 @@ pub enum Directive {
         kind: String,
         start_ms: u64,
         duration_ms: u64,
+        /// Height above the floor.
+        #[serde(default)]
+        y: f64,
     },
     /// Sitting on a window's top edge. The Stage keeps her on the window as it moves (x is the window's left edge
     /// plus `rel_x`, height is the edge's height); `x` and `y` are where she was when last heard about.
@@ -158,6 +171,9 @@ pub enum Directive {
         hidden_x: f64,
         peek_x: f64,
         peeking: bool,
+        /// Height above the floor: she hides at the side where she was left.
+        #[serde(default)]
+        y: f64,
     },
 }
 
@@ -206,6 +222,8 @@ pub struct BodyView {
 enum Doing {
     /// Index into the activities list.
     Activity(usize),
+    /// Staying where the user put her (no life simulation).
+    Placed,
     Held,
     Falling,
     Hidden,
@@ -275,6 +293,12 @@ pub struct Brain {
     /// What she knows about the user, for `{name}`-style placeholders in her lines. Set by the host from its memory;
     /// not part of her saved state (the memory has its own).
     user_facts: BTreeMap<String, String>,
+    /// The life simulation (ADR-0036: discontinued). When false she never chooses anything to do: she stays put.
+    life: bool,
+    /// When true, letting go of her drops her to the floor or a window. The life simulation always has gravity.
+    gravity: bool,
+    /// Where she was before being picked up, in case she is never put down (the Stage closed). Not saved.
+    held_from: (f64, f64),
 }
 
 impl Brain {
@@ -306,6 +330,9 @@ impl Brain {
             last_lines: BTreeMap::new(),
             last_wake_ms: None,
             user_facts: BTreeMap::new(),
+            life: true,
+            gravity: true,
+            held_from: (start_x, 0.0),
         };
         let first = brain.choose_next(0, start_x);
         (brain, vec![first])
@@ -344,6 +371,9 @@ impl Brain {
             last_lines: snapshot.last_lines,
             last_wake_ms: None,
             user_facts: BTreeMap::new(),
+            life: true,
+            gravity: true,
+            held_from: (snapshot.floor.min_x, 0.0),
         })
     }
 
@@ -366,6 +396,9 @@ impl Brain {
         let _ = self.sim.advance(&contexts, away_ms);
         self.perches.clear();
         let now = self.now_ms();
+        if !self.life {
+            return self.resume_in_place(now);
+        }
         let event = self.choose_next_inner(now, x);
         // After a real absence she greets the user.
         if away_ms >= GREETING_AFTER_MS {
@@ -373,6 +406,94 @@ impl Brain {
         }
         let trigger = format!("start.{}", event.activity);
         self.speak(now, &trigger, event)
+    }
+
+    /// She is where she was left, without a word: hiding stays hiding, sitting on a window stays (until the Stage
+    /// says the window is gone), and anything that was in motion is over.
+    fn resume_in_place(&mut self, now_ms: u64) -> Event {
+        let x = self.position_at(now_ms);
+        let y = self.height();
+        match self.current.directive.clone() {
+            Directive::Float { .. } | Directive::Perch { .. } => Event {
+                at_ms: now_ms,
+                activity: self.activity_id().to_string(),
+                directive: self.current.directive.clone(),
+                say: None,
+            },
+            Directive::Hide { side, .. } => self.hide_at(now_ms, side, false, y),
+            _ => {
+                let x = x.clamp(self.floor.min_x, self.floor.max_x);
+                self.place(now_ms, x, x, y)
+            }
+        }
+    }
+
+    /// Sets the two switches before anything happens (start-up). Use `set_mode` while she is running.
+    pub fn configure(&mut self, life: bool, gravity: bool) {
+        self.life = life;
+        self.gravity = gravity;
+    }
+
+    /// Changes the two switches and puts her into a state that fits them. Returns what she does now, if that changed.
+    pub fn set_mode(&mut self, now_ms: u64, life: bool, gravity: bool) -> Option<Event> {
+        self.advance_to(now_ms);
+        if (life, gravity) == (self.life, self.gravity) {
+            return None;
+        }
+        self.life = life;
+        self.gravity = gravity;
+        if self.current.doing == Doing::Held {
+            return None;
+        }
+        let x = self.position_at(now_ms);
+        let y = self.height();
+        let autonomous = matches!(
+            self.current.doing,
+            Doing::Activity(_) | Doing::Reacting | Doing::Fleeing(_) | Doing::Retreating { .. }
+        );
+        if self.has_gravity() && y > LANDED_PX && self.current.doing == Doing::Placed {
+            Some(self.fall(now_ms, x, y))
+        } else if life && self.current.doing == Doing::Placed {
+            let x = x.clamp(self.floor.min_x, self.floor.max_x);
+            Some(self.choose_next(now_ms, x))
+        } else if (!life && autonomous)
+            || (!self.has_gravity()
+                && matches!(self.current.doing, Doing::Perched | Doing::Falling))
+        {
+            Some(self.place(now_ms, x, x, y))
+        } else {
+            if !life && self.current.doing == Doing::Hidden {
+                self.current.ends_ms = u64::MAX;
+            }
+            None
+        }
+    }
+
+    fn has_gravity(&self) -> bool {
+        self.gravity || self.life
+    }
+
+    /// Her height above the floor, as far as the engine knows it (while falling: where she will land).
+    fn height(&self) -> f64 {
+        match self.current.directive {
+            Directive::Float { y, .. }
+            | Directive::React { y, .. }
+            | Directive::Hide { y, .. }
+            | Directive::Perch { y, .. } => y,
+            Directive::Fall { to_y, .. } => to_y,
+            _ => 0.0,
+        }
+    }
+
+    /// Stays at this spot until the user does something.
+    fn place(&mut self, now_ms: u64, from_x: f64, x: f64, y: f64) -> Event {
+        let directive = Directive::Float {
+            from_x,
+            x,
+            y,
+            start_ms: now_ms,
+        };
+        self.set_current(Doing::Placed, now_ms, u64::MAX, directive)
     }
 
     pub fn snapshot(&self) -> BrainSnapshot {
@@ -403,6 +524,7 @@ impl Brain {
     pub fn activity_id(&self) -> &str {
         match self.current.doing {
             Doing::Activity(i) => &self.activities.activities[i].id,
+            Doing::Placed => "placed",
             Doing::Held => "held",
             Doing::Falling => "falling",
             Doing::Hidden => "hidden",
@@ -433,6 +555,7 @@ impl Brain {
                 start_ms,
             } => walk_position(*from_x, *to_x, *speed_px_per_s, *start_ms, at_ms),
             Directive::Held { x }
+            | Directive::Float { x, .. }
             | Directive::Fall { x, .. }
             | Directive::Perch { x, .. }
             | Directive::Settle { x, .. }
@@ -509,7 +632,7 @@ impl Brain {
                     }
                     // Being held, perched or hidden for good has no end time (ends_ms is the far future), so
                     // this cannot be reached.
-                    Doing::Held | Doing::Hidden | Doing::Perched => break,
+                    Doing::Placed | Doing::Held | Doing::Hidden | Doing::Perched => break,
                 }
             }
         }
@@ -526,7 +649,10 @@ impl Brain {
         self.floor = floor;
         match self.current.directive {
             // Hands off: the user is holding her, or she is in the air and lands on whatever floor exists then.
-            Directive::Held { .. } | Directive::Fall { .. } | Directive::Perch { .. } => None,
+            Directive::Held { .. }
+            | Directive::Fall { .. }
+            | Directive::Perch { .. }
+            | Directive::Float { .. } => None,
             Directive::Hide { side, peeking, .. } => Some(self.hide(now, side, peeking)),
             _ => {
                 let x = self.position_at(now).clamp(floor.min_x, floor.max_x);
@@ -540,13 +666,27 @@ impl Brain {
     /// The user picked her up at `x`. Returns her new state.
     pub fn grab(&mut self, now_ms: u64, x: f64) -> Event {
         self.advance_to(now_ms);
+        if self.current.doing != Doing::Held {
+            self.held_from = (self.position_at(now_ms), self.height());
+        }
         self.set_current(Doing::Held, now_ms, u64::MAX, Directive::Held { x })
     }
 
     /// The user let go at `x`, `y` pixels above the floor. She falls, or lands at once if she is already down.
     pub fn drop_at(&mut self, now_ms: u64, x: f64, y: f64) -> Event {
         self.advance_to(now_ms);
-        self.fall(now_ms, x, y)
+        if self.has_gravity() {
+            return self.fall(now_ms, x, y);
+        }
+        // No gravity: she stays where she was let go, unless that is at a side of the screen, where she hides.
+        let y = y.max(0.0);
+        if x < self.floor.min_x - EDGE_ZONE_PX {
+            self.hide_at(now_ms, Side::Left, false, y)
+        } else if x > self.floor.max_x + EDGE_ZONE_PX {
+            self.hide_at(now_ms, Side::Right, false, y)
+        } else {
+            self.place(now_ms, x, x, y)
+        }
     }
 
     /// Starts a fall from height `y`: down to the highest window edge that can hold her at `x`, or to the floor.
@@ -604,10 +744,11 @@ impl Brain {
     /// True while something about the windows matters right now (she is held, falling or sitting on one), so
     /// the host should look at them often. Otherwise it can look rarely.
     pub fn wants_fast_surfaces(&self) -> bool {
-        matches!(
-            self.current.doing,
-            Doing::Held | Doing::Falling | Doing::Perched
-        )
+        self.has_gravity()
+            && matches!(
+                self.current.doing,
+                Doing::Held | Doing::Falling | Doing::Perched
+            )
     }
 
     /// A press on her that was not a drag. If she is hiding she comes out. Otherwise she reacts, and a run of pokes
@@ -620,6 +761,7 @@ impl Brain {
                 hidden_x,
                 peek_x,
                 peeking,
+                ..
             } => {
                 let from_x = if peeking { peek_x } else { hidden_x };
                 Some(self.emerge(now_ms, side, from_x))
@@ -714,12 +856,14 @@ impl Brain {
         if matches!(self.current.doing, Doing::Perched) {
             return None;
         }
-        if def.flee {
+        // Running off is her own idea, which she no longer has without the life simulation.
+        if def.flee && self.life {
             return Some(self.flee(now_ms));
         }
         let x = self.position_at(now_ms);
         let duration_ms = (def.seconds * 1000.0).round().max(1.0) as u64;
         let directive = Directive::React {
+            y: self.height(),
             x,
             kind: def.kind.clone(),
             start_ms: now_ms,
@@ -740,6 +884,7 @@ impl Brain {
             "asleep, and has just been woken by the user talking to her".to_string()
         } else {
             match self.current.doing {
+                Doing::Placed => "keeping the user company on the desktop".to_string(),
                 Doing::Held => "being held up in the air by the user".to_string(),
                 Doing::Falling => "falling through the air".to_string(),
                 Doing::Hidden => "hiding at the edge of the screen".to_string(),
@@ -771,6 +916,8 @@ impl Brain {
             .conversation
             .feelings
             .iter()
+            // Her needs and moods mean nothing while the simulation is off.
+            .filter(|_| self.life)
             .filter(|f| {
                 conversation::Condition::parse(&f.when).is_some_and(|c| c.holds(level(&c.name)))
             })
@@ -865,7 +1012,10 @@ impl Brain {
         };
         let wake = self.activities.reactions.wake.clone();
         let talk = self.activities.reactions.talk.clone();
-        let free = matches!(self.current.doing, Doing::Activity(_) | Doing::Reacting);
+        let free = matches!(
+            self.current.doing,
+            Doing::Activity(_) | Doing::Reacting | Doing::Placed
+        );
         let mut event = if was_asleep && wake.is_some() {
             wake.and_then(|def| self.react_inner(now_ms, &def))
         } else if free && let Some(def) = talk {
@@ -873,6 +1023,7 @@ impl Brain {
                 let _ = self.sim.nudge_emotion(emotion, *delta);
             }
             let directive = Directive::React {
+                y: self.height(),
                 x: self.position_at(now_ms),
                 kind: def.kind.clone(),
                 start_ms: now_ms,
@@ -927,7 +1078,12 @@ impl Brain {
     /// If the Stage went away while she was being held, nobody is holding her any more: she drops.
     pub fn release_if_held(&mut self, now_ms: u64) -> Option<Event> {
         match self.current.directive {
-            Directive::Held { x } => Some(self.drop_at(now_ms, x, 0.0)),
+            Directive::Held { x } => Some(if self.has_gravity() {
+                self.drop_at(now_ms, x, 0.0)
+            } else {
+                let (x, y) = self.held_from;
+                self.place(now_ms, x, x, y)
+            }),
             _ => None,
         }
     }
@@ -938,6 +1094,7 @@ impl Brain {
     fn contexts_for(activities: &ActivitiesProfile, doing: Doing) -> Vec<&str> {
         match doing {
             Doing::Activity(i) => &activities.activities[i].contexts,
+            Doing::Placed => &activities.states.perched.contexts,
             Doing::Held => &activities.states.held.contexts,
             Doing::Falling => &activities.states.falling.contexts,
             Doing::Hidden => &activities.states.hidden.contexts,
@@ -987,6 +1144,10 @@ impl Brain {
 
     /// Picks the next activity at `now_ms`, standing at `x`, and makes it current.
     fn choose_next(&mut self, now_ms: u64, x: f64) -> Event {
+        if !self.life {
+            let y = self.height();
+            return self.place(now_ms, x, x, y);
+        }
         let event = self.choose_next_inner(now_ms, x);
         let trigger = format!("start.{}", event.activity);
         self.speak(now_ms, &trigger, event)
@@ -1175,7 +1336,7 @@ impl Brain {
 
     /// A fall that ended on the floor can shake her up. `landed` is what she would do next without it.
     fn after_landing(&mut self, now_ms: u64, fall_px: f64, landed: Event) -> Event {
-        if !matches!(self.current.doing, Doing::Activity(_)) {
+        if !matches!(self.current.doing, Doing::Activity(_) | Doing::Placed) {
             return landed; // she hid, or sits on a window: no reaction
         }
         let def = self
@@ -1197,7 +1358,13 @@ impl Brain {
     }
 
     fn hide(&mut self, now_ms: u64, side: Side, peeking: bool) -> Event {
+        let y = self.height();
+        self.hide_at(now_ms, side, peeking, y)
+    }
+
+    fn hide_at(&mut self, now_ms: u64, side: Side, peeking: bool, y: f64) -> Event {
         let directive = Directive::Hide {
+            y,
             side,
             hidden_x: self.floor.hidden_x(side),
             peek_x: self.floor.peek_x(side),
@@ -1208,6 +1375,16 @@ impl Brain {
 
     /// Comes out of hiding: walks in from the edge. Uses the first wander activity's speed.
     fn emerge(&mut self, now_ms: u64, side: Side, from_x: f64) -> Event {
+        if !self.life {
+            // Glides out to just inside the edge, at the same height.
+            let x = match side {
+                Side::Left => (self.floor.min_x + EMERGE_DISTANCE_PX.0).min(self.floor.max_x),
+                Side::Right => (self.floor.max_x - EMERGE_DISTANCE_PX.0).max(self.floor.min_x),
+            };
+            let y = self.height();
+            let event = self.place(now_ms, from_x, x, y);
+            return self.speak(now_ms, "emerge", event);
+        }
         let event = self.emerge_inner(now_ms, side, from_x);
         self.speak(now_ms, "emerge", event)
     }

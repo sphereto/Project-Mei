@@ -1,5 +1,8 @@
 # Product vision
 
+> **Changed 2026-12-22 (ADR-0036):** she is now a desktop mate and assistant, without a life simulation. Read what follows
+> about needs, moods, activities and initiative as history. See `../slices/mate-plan.md`.
+
 ## Vision
 
 A Windows desktop virtual person. She lives on the user's desktop with an ongoing simulated existence: needs,

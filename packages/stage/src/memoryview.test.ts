@@ -17,6 +17,10 @@ const view = (over: Partial<MemoryView> = {}): MemoryView => ({
   facts: [],
   recent: [],
   turnCount: 0,
+  locked: false,
+  protected: true,
+  recoveryKey: null,
+  problem: null,
   ...over,
 });
 
@@ -32,14 +36,14 @@ describe("splitFacts", () => {
 });
 
 describe("memoryNote", () => {
-  it("says what is kept and where, including that it is not encrypted yet", () => {
-    expect(memoryNote({ enabled: true, saved: true, turnCount: 3 })).toBe(
-      "3 exchanges kept, in a file on this computer (not encrypted yet).",
-    );
-    expect(memoryNote({ enabled: true, saved: false, turnCount: 1 })).toBe(
+  it("says what is kept and where, including how well it is protected", () => {
+    expect(memoryNote(view({ turnCount: 3 }))).toBe("3 exchanges kept, encrypted in a file on this computer.");
+    expect(memoryNote(view({ turnCount: 3, protected: false }))).toContain("unprotected");
+    expect(memoryNote(view({ turnCount: 1, saved: false }))).toBe(
       "1 exchange kept, only until she quits (this run does not save).",
     );
-    expect(memoryNote({ enabled: false, saved: true, turnCount: 2 })).toContain("Off:");
+    expect(memoryNote(view({ enabled: false }))).toContain("Off:");
+    expect(memoryNote(view({ locked: true }))).toContain("could not be opened");
   });
 });
 

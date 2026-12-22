@@ -5,6 +5,7 @@ import type { Host } from "./host";
 import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
 import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Perch, type Pose } from "./locomotion";
 import { PatDetector } from "./pat";
+import { DoubleClick } from "./click";
 import { SubtitleView } from "./subtitle";
 import { NEUTRAL, emoteFor } from "./reactions";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
@@ -93,6 +94,7 @@ export class Stage {
   private readonly floorSit = new Smoothed();
   private readonly slump = new Smoothed();
   private readonly pats = new PatDetector();
+  private readonly clicks = new DoubleClick();
 
   private character: Character | null = null;
   private width = 1;
@@ -237,7 +239,15 @@ export class Stage {
       }
       return { x: pose.x, y: pose.y, walking: false, direction: 0, held: false, perched: true };
     }
-    return { x, y: pose.y, walking: pose.walking, direction: pose.direction, held: false, perched: false };
+    // A spot saved on a bigger screen is brought back into view.
+    const y = Math.min(pose.y, this.maxHeight());
+    if (!hidden) x = Math.min(Math.max(x, 0), this.width);
+    return { x, y, walking: pose.walking, direction: pose.direction, held: false, perched: false };
+  }
+
+  /** The highest her feet can be with her head still on screen. */
+  private maxHeight(): number {
+    return Math.max(0, this.height - this.floorMargin - TARGET_HEIGHT_M * PX_PER_METER - 4);
   }
 
   /** While she hides, tells the engine when the pointer comes near her edge (and when it goes away again). */
@@ -256,8 +266,10 @@ export class Stage {
     let near = false;
     if (cursor) {
       const edgeDistance = pose.direction > 0 ? cursor.x : this.width - cursor.x;
-      const bodyTop = this.height - this.floorMargin - TARGET_HEIGHT_M * PX_PER_METER - 80;
-      const inBand = cursor.y >= bodyTop;
+      // The band of the screen she occupies, which is higher up when she hides above the floor.
+      const feet = this.height - this.floorMargin - pose.y;
+      const bodyTop = feet - TARGET_HEIGHT_M * PX_PER_METER - 80;
+      const inBand = cursor.y >= bodyTop && (pose.y <= 0 || cursor.y <= feet + 80);
       const limit = this.reportedNear ? NEAR_EDGE_LEAVE_PX : NEAR_EDGE_ENTER_PX;
       near = inBand && edgeDistance < limit;
     }
@@ -285,16 +297,16 @@ export class Stage {
     if (!drag.active) {
       if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_THRESHOLD_PX) return;
       drag.active = true;
+      this.clicks.reset();
       const x = (this.character?.root.position.x ?? 0) * PX_PER_METER;
       this.options.host.bodyEvent({ type: "grab", x });
     }
     const feetX = e.clientX - drag.offsetX;
     const feetY = e.clientY - drag.offsetY;
-    const bodyPx = TARGET_HEIGHT_M * PX_PER_METER;
     this.heldAt = {
       x: Math.min(Math.max(feetX, 0), this.width),
       // Height of her feet above the floor line; keep her head on screen and her feet at or above the floor.
-      y: Math.min(Math.max(this.height - feetY - this.floorMargin, 0), Math.max(0, this.height - this.floorMargin - bodyPx - 4)),
+      y: Math.min(Math.max(this.height - feetY - this.floorMargin, 0), this.maxHeight()),
     };
   }
 
@@ -308,6 +320,7 @@ export class Stage {
       // Already released.
     }
     if (drag.active) this.options.host.bodyEvent({ type: "drop", x: this.heldAt.x, y: this.heldAt.y });
+    else if (this.clicks.click(e.timeStamp, e.clientX, e.clientY)) this.options.host.openChat();
     else this.options.host.bodyEvent({ type: "poke" });
   }
 

@@ -44,7 +44,7 @@ Copy-Item $exe (Join-Path $out "stage-app.exe")
 $env:COMPANION_LOG = "1"      # print click-through changes and hit-map updates
 $env:COMPANION_DEBUG = "1"    # green outline of where she can be clicked, plus fps and render tier
 # $env:COMPANION_QUALITY = "low"                 # low | medium | high
-# $env:COMPANION_MODEL = "C:\path\to\model.vrm"  # a VRM file; otherwise a placeholder figure is used
+# $env:COMPANION_MODEL = "C:\path\to\model.vrm"  # a VRM file; otherwise the built-in model is used
 # $env:COMPANION_AUTOQUIT_SECS = "60"            # exit by itself after this many seconds
 & "$PSScriptRoot\stage-app.exe"
 '@ | Set-Content -Path (Join-Path $out "run-stage.ps1") -Encoding UTF8

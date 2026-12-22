@@ -42,6 +42,8 @@ export interface Host {
   onSurfaces(callback: (perches: Perch[]) => void): void;
   /** Tells the engine what the user did to her (picked her up, let go, poked her, came near). */
   bodyEvent(event: BodyEvent): void;
+  /** Opens the chat window (she was double-clicked). */
+  openChat(): void;
 }
 
 interface TauriWindow {
@@ -102,6 +104,9 @@ async function createTauriHost(): Promise<Host> {
     bodyEvent(event) {
       void invoke("engine_body_event", { event });
     },
+    openChat() {
+      void invoke("open_chat");
+    },
     async getSurfaces() {
       try {
         return await invoke<Perch[]>("get_surfaces");
@@ -127,6 +132,9 @@ function createBrowserHost(): Host {
     },
     onVisibility(callback) {
       document.addEventListener("visibilitychange", () => callback(!document.hidden));
+    },
+    openChat() {
+      console.log("open chat");
     },
     publishHitShapes() {},
     ready() {},

@@ -1,5 +1,5 @@
 # ADR-0011: Personality development is gated, bounded and journaled
-Status: Accepted (provisional)
+Status: Superseded by ADR-0036
 Date: 2026-12-16
 Supersedes / Related: v0.3 section 7
 

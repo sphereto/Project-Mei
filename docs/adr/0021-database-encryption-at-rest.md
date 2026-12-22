@@ -17,3 +17,6 @@ Per-field encryption (breaks search); no encryption.
 
 ## Revisit when
 The build or performance cost is unacceptable, or a user passphrase is wanted.
+
+## Note, 2026-12-22 (Slice 5b)
+Her memory is still one small file rather than a SQLite database, so that whole file is encrypted (XChaCha20-Poly1305, pure Rust) instead of adding SQLCipher. The key handling is as decided above: random, protected with DPAPI, optional recovery key. There are no backups yet. Revisit the cipher choice if the store moves to SQLite for search.

@@ -27,11 +27,9 @@ fake AI server to inspect what was sent). Not run on Windows.
 
 ## Where it is kept
 
-`memory.json` in her data folder, **as plain text**. Anyone who can read your files can read it. Encryption at rest
-(ADR-0021) is Slice 5b. A damaged file is moved aside to `.bad`, not overwritten.
+In her data folder, encrypted: see `slice-05b-her-memory-is-encrypted.md`.
 
 ## Not in this increment
 
-- Encryption (5b).
 - Summaries of past conversations, and AI-assisted fact extraction.
 - Searching or editing the text of a fact.

@@ -225,7 +225,10 @@ fn ai_settings_save(
     let effective_key = new_key.clone().or_else(stored_key);
     // "Remember what we talk about" belongs to the memory panel. This panel never changes it, whatever the page sent.
     let mut settings = settings;
-    settings.remember = provider::settings::Settings::load(path).remember;
+    let stored = provider::settings::Settings::load(path);
+    settings.remember = stored.remember;
+    settings.gravity = stored.gravity;
+    settings.life_simulation = stored.life_simulation;
     settings.validate(effective_key.as_deref())?;
     if let Some(key) = &new_key {
         platform_win::credential::write(provider::settings::KEY_NAME, key)
@@ -235,6 +238,51 @@ fn ai_settings_save(
         .save(path)
         .map_err(|e| format!("could not save: {e}"))?;
     engine.reconfigure()
+}
+
+/// Her behaviour switches, as the settings panel shows them.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HerView {
+    gravity: bool,
+    life_simulation: bool,
+    can_save: bool,
+}
+
+#[tauri::command]
+fn her_get(file: State<'_, engine::SettingsFile>) -> HerView {
+    let settings = file
+        .0
+        .as_deref()
+        .map(provider::settings::Settings::load)
+        .unwrap_or_default();
+    HerView {
+        gravity: settings.gravity,
+        life_simulation: settings.life_simulation,
+        can_save: file.0.is_some(),
+    }
+}
+
+/// Saves the behaviour switches and applies them at once.
+#[tauri::command]
+fn her_set(
+    gravity: bool,
+    life_simulation: bool,
+    file: State<'_, engine::SettingsFile>,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<(), String> {
+    if let Some(path) = file.0.as_deref() {
+        let mut settings = provider::settings::Settings::load(path);
+        settings.gravity = gravity;
+        settings.life_simulation = life_simulation;
+        settings
+            .save(path)
+            .map_err(|e| format!("could not save: {e}"))?;
+    }
+    engine.set_mode(engine::Mode {
+        life: life_simulation,
+        gravity,
+    })
 }
 
 /// Forgets the stored key.
@@ -250,17 +298,21 @@ fn memory_get(engine: State<'_, engine::EngineHandle>) -> Result<engine::MemoryV
     engine.memory(engine::MemoryOp::View)
 }
 
-/// Changes her memory: `forget` and `restore` act on one fact (`id`), `forgetAll` on everything.
+/// Changes her memory: `forget` and `restore` act on one fact (`id`), `forgetAll` on everything, `unlock` opens a
+/// locked memory with the recovery `key`, and `recoveryKey` asks to see that key.
 #[tauri::command]
 fn memory_edit(
     action: String,
     id: Option<u64>,
+    key: Option<String>,
     engine: State<'_, engine::EngineHandle>,
 ) -> Result<engine::MemoryView, String> {
     let op = match (action.as_str(), id) {
         ("forget", Some(id)) => engine::MemoryOp::Forget(id),
         ("restore", Some(id)) => engine::MemoryOp::Restore(id),
         ("forgetAll", _) => engine::MemoryOp::ForgetAll,
+        ("recoveryKey", _) => engine::MemoryOp::RecoveryKey,
+        ("unlock", _) => engine::MemoryOp::Unlock(key.unwrap_or_default()),
         _ => return Err(format!("unknown memory action '{action}'")),
     };
     engine.memory(op)
@@ -322,10 +374,16 @@ fn renderer_log(message: String) {
 /// The renderer falls back to a placeholder figure when this fails.
 #[tauri::command]
 fn read_dev_model() -> Result<Response, String> {
-    let path = find_dev_model().ok_or("no model found (put one at assets-local/model.vrm)")?;
+    // Your own model wins; otherwise the free one that comes with her.
+    let Some(path) = find_dev_model() else {
+        return Ok(Response::new(DEFAULT_MODEL.to_vec()));
+    };
     let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(Response::new(bytes))
 }
+
+/// See docs/measurements/asset-ledger.md for where it is from and what its license allows.
+const DEFAULT_MODEL: &[u8] = include_bytes!("../../../../characters/default-maid/model.vrm");
 
 fn find_dev_model() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("COMPANION_MODEL") {
@@ -393,6 +451,13 @@ fn open_stage(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[stage] window opened");
     }
     Ok(())
+}
+
+/// Double-clicking her opens the chat. It must be `async`: creating a window from an ordinary command deadlocks on
+/// Windows.
+#[tauri::command]
+async fn open_chat(app: AppHandle) -> Result<(), String> {
+    open_companion(&app).map_err(|e| format!("cannot open the chat: {e}"))
 }
 
 /// Opens the chat window, or brings it to the front if it is already open.
@@ -635,12 +700,15 @@ fn main() {
             chat_send,
             ai_status,
             ai_settings_get,
+            her_get,
+            her_set,
             memory_get,
             memory_edit,
             memory_set_enabled,
             ai_settings_save,
             ai_key_forget,
-            get_surfaces
+            get_surfaces,
+            open_chat
         ])
         .setup(move |app| {
             let handle = app.handle();

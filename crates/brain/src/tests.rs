@@ -398,6 +398,7 @@ fn landing_near_an_edge_hides_her_there() {
     assert_eq!(
         *dir(&e),
         Directive::Hide {
+            y: 0.0,
             side: Side::Left,
             hidden_x: -35.0,
             peek_x: 30.0,
@@ -543,6 +544,7 @@ fn handled_states_survive_snapshot_and_restore() {
 #[test]
 fn directives_use_the_names_the_stage_expects() {
     let hide = Directive::Hide {
+        y: 0.0,
         side: Side::Left,
         hidden_x: -35.0,
         peek_x: 30.0,
@@ -550,7 +552,7 @@ fn directives_use_the_names_the_stage_expects() {
     };
     assert_eq!(
         serde_json::to_string(&hide).unwrap(),
-        r#"{"type":"hide","side":"left","hiddenX":-35.0,"peekX":30.0,"peeking":true}"#
+        r#"{"type":"hide","side":"left","hiddenX":-35.0,"peekX":30.0,"peeking":true,"y":0.0}"#
     );
     let fall = Directive::Fall {
         x: 1.0,
@@ -1174,6 +1176,7 @@ mod reaction_tests {
             r#"{"type":"settle","x":10.0,"pose":"sleep"}"#
         );
         let d = Directive::React {
+            y: 0.0,
             x: 10.0,
             kind: "huff".into(),
             start_ms: 5,
@@ -1181,7 +1184,7 @@ mod reaction_tests {
         };
         assert_eq!(
             serde_json::to_string(&d).unwrap(),
-            r#"{"type":"react","x":10.0,"kind":"huff","startMs":5,"durationMs":2000}"#
+            r#"{"type":"react","x":10.0,"kind":"huff","startMs":5,"durationMs":2000,"y":0.0}"#
         );
     }
 
@@ -2205,5 +2208,133 @@ mod chat_tests {
             &|v| v["speech"]["conversation"]["intents"][0]["lines"] = json!(["x".repeat(161)]),
             "greeting",
         );
+    }
+}
+
+mod mate_tests {
+    use super::*;
+
+    fn default_brain() -> (Brain, Vec<Event>) {
+        new_brain(7)
+    }
+
+    /// Her as the app now runs her: no life simulation, no gravity.
+    fn mate() -> Brain {
+        let (mut brain, _) = default_brain();
+        brain.set_mode(0, false, false);
+        brain
+    }
+
+    fn spot(event: &Event) -> (f64, f64) {
+        match event.directive {
+            Directive::Float { x, y, .. } => (x, y),
+            ref other => panic!("expected Float, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn switching_the_life_off_stops_her_where_she_is_for_good() {
+        let mut brain = mate();
+        assert_eq!(brain.activity_id(), "placed");
+        assert!(
+            brain.advance_to(7 * 24 * 3_600_000).is_empty(),
+            "she never decides anything"
+        );
+        assert_eq!(brain.activity_id(), "placed");
+    }
+
+    #[test]
+    fn she_stays_where_she_is_let_go_even_in_the_air() {
+        let mut brain = mate();
+        brain.grab(1000, 800.0);
+        let event = brain.drop_at(2000, 500.0, 320.0);
+        assert_eq!(spot(&event), (500.0, 320.0));
+        assert!(brain.advance_to(3_600_000).is_empty());
+        assert!(!brain.wants_fast_surfaces());
+    }
+
+    #[test]
+    fn with_gravity_on_she_falls_and_stays_down() {
+        let mut brain = mate();
+        assert!(
+            brain.set_mode(10, false, true).is_none(),
+            "already on the floor"
+        );
+        brain.grab(1000, 800.0);
+        let event = brain.drop_at(2000, 500.0, 320.0);
+        assert!(matches!(event.directive, Directive::Fall { .. }));
+        // The landing may startle her first; after that she is standing on the spot.
+        let landed = brain.advance_to(10_000);
+        assert_eq!(spot(landed.last().expect("lands")), (500.0, 0.0));
+        brain.advance_to(3_600_000);
+        assert!(matches!(brain.view().directive, Directive::Float { .. }));
+    }
+
+    #[test]
+    fn turning_gravity_on_drops_a_floating_her_and_off_keeps_her_put() {
+        let mut brain = mate();
+        brain.grab(1000, 800.0);
+        brain.drop_at(2000, 500.0, 320.0);
+        let fall = brain.set_mode(3000, false, true).expect("falls");
+        assert!(matches!(fall.directive, Directive::Fall { .. }));
+    }
+
+    #[test]
+    fn a_pat_or_a_poke_reacts_in_the_air_and_she_returns_to_the_spot() {
+        let mut brain = mate();
+        brain.grab(1000, 800.0);
+        brain.drop_at(2000, 500.0, 320.0);
+        for i in 0..8 {
+            let event = brain.poke(3000 + i * 100).expect("reacts");
+            assert!(
+                matches!(event.directive, Directive::React { y, .. } if y == 320.0),
+                "{:?}",
+                event.directive
+            );
+        }
+        brain.advance_to(60_000);
+        assert_eq!(
+            spot(&Event {
+                at_ms: 0,
+                activity: String::new(),
+                directive: brain.view().directive,
+                say: None
+            }),
+            (500.0, 320.0)
+        );
+    }
+
+    #[test]
+    fn at_the_side_she_hides_at_that_height_and_glides_back_out() {
+        let mut brain = mate();
+        brain.grab(1000, 800.0);
+        let hidden = brain.drop_at(2000, -100.0, 250.0);
+        assert!(matches!(hidden.directive, Directive::Hide { y, .. } if y == 250.0));
+        let peek = brain.pointer_near(3000, true).expect("peeks");
+        assert!(matches!(peek.directive, Directive::Hide { y, peeking: true, .. } if y == 250.0));
+        let out = brain.poke(4000).expect("comes out");
+        assert_eq!(spot(&out).1, 250.0);
+    }
+
+    #[test]
+    fn she_is_where_she_was_left_after_a_restart() {
+        let mut brain = mate();
+        brain.grab(1000, 800.0);
+        brain.drop_at(2000, 500.0, 320.0);
+        let mut back = Brain::restore(profiles().0, profiles().1, brain.snapshot()).unwrap();
+        back.configure(false, false);
+        let event = back.resume_after_absence(24 * 3_600_000);
+        assert_eq!(spot(&event), (500.0, 320.0));
+        assert!(event.say.is_none());
+    }
+
+    #[test]
+    fn closing_the_stage_while_held_puts_her_back() {
+        let mut brain = mate();
+        brain.grab(1000, 800.0);
+        brain.drop_at(2000, 500.0, 320.0);
+        brain.grab(3000, 500.0);
+        let event = brain.release_if_held(4000).expect("released");
+        assert_eq!(spot(&event), (500.0, 320.0));
     }
 }

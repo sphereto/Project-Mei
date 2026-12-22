@@ -1,5 +1,5 @@
 # ADR-0010: Simulation: three levels, lazy analytic time, determinism
-Status: Accepted (provisional)
+Status: Superseded by ADR-0036
 Date: 2026-12-16
 Supersedes / Related: v0.3 section 6; docs/architecture/engine-concepts.md
 
