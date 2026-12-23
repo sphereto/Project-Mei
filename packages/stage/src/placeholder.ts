@@ -134,6 +134,11 @@ export class PlaceholderCharacter implements Character {
     this.torso.rotation.x = 0.3 * input.slump;
     this.head.rotation.x += input.emote.headPitch + 0.5 * input.slump;
     this.head.rotation.y += input.emote.headYaw;
+    this.head.rotation.x += input.idle.headPitch;
+    this.head.rotation.y += input.idle.headYaw;
+    this.head.rotation.z = input.idle.headRoll;
+    this.arms[0]!.rotation.z = -input.idle.armRaise;
+    this.arms[1]!.rotation.z = input.idle.armRaise;
     // Faces: happy squints, surprise and anger widen the eyes a little.
     const { expression, weight } = input.emote;
     const squint = expression === "happy" ? 0.5 * weight : 0;
@@ -141,6 +146,15 @@ export class PlaceholderCharacter implements Character {
     for (const eye of this.eyes) eye.scale.y = Math.max(0.08, (1 - input.blink) * (1 - squint + widen));
     // Breathing swells the torso a little.
     this.torso.scale.set(1 + input.breath * 0.012, 1 + input.breath * 0.01, 1 + input.breath * 0.02);
+  }
+
+  /** The stand-in figure has no skeleton for a clip to drive. */
+  addClip(): Promise<void> {
+    return Promise.reject(new Error("the placeholder figure cannot play clips"));
+  }
+
+  clipSeconds(): null {
+    return null;
   }
 
   resetPhysics(): void {}

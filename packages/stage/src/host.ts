@@ -1,6 +1,7 @@
 // The bridge between the renderer and whatever hosts it: the Tauri shell (real use) or a plain browser tab
 // (development and tests). The rest of the code only talks to this interface.
 
+import { CLIP_SLOTS, type ClipSlot } from "./clips";
 import type { Shape } from "./hitmap";
 import type { BodyEvent, BodyView, Directive, EngineEvent, Floor, Perch } from "./locomotion";
 
@@ -14,6 +15,10 @@ export interface RendererOptions {
   floorMarginPx?: number;
   debug: boolean;
   quality: string | null;
+  /** How big to draw her, as a share of the normal size. */
+  size: number;
+  /** `?idle=stretch` in a browser tab holds that gesture. */
+  idlePreview?: string | null;
 }
 
 export interface Host {
@@ -32,6 +37,10 @@ export interface Host {
   log(message: string): void;
   /** Raw bytes of the development model, or null when there is none. */
   loadModel(): Promise<ArrayBuffer | null>;
+  /** The slots the user has put an animation clip in. */
+  listClips(): Promise<ClipSlot[]>;
+  /** The bytes of one of those clips. */
+  loadClip(slot: ClipSlot): Promise<ArrayBuffer>;
   /** Tells the engine how much floor there is and learns where she is. Null when there is no engine to ask. */
   engineAttach(floor: Floor): Promise<BodyView | null>;
   /** Called whenever the engine starts a new activity. */
@@ -42,6 +51,8 @@ export interface Host {
   onSurfaces(callback: (perches: Perch[]) => void): void;
   /** Tells the engine what the user did to her (picked her up, let go, poked her, came near). */
   bodyEvent(event: BodyEvent): void;
+  /** Called when the user changes her size in the settings. */
+  onSize(callback: (size: number) => void): void;
   /** Opens the chat window (she was double-clicked). */
   openChat(): void;
 }
@@ -85,6 +96,16 @@ async function createTauriHost(): Promise<Host> {
         return null; // no model on disk: the placeholder figure is used
       }
     },
+    async listClips() {
+      try {
+        return await invoke<ClipSlot[]>("list_animations");
+      } catch {
+        return [];
+      }
+    },
+    async loadClip(slot) {
+      return invoke<ArrayBuffer>("read_animation", { slot });
+    },
     async engineAttach(floor) {
       try {
         return await invoke<BodyView>("engine_attach", {
@@ -103,6 +124,9 @@ async function createTauriHost(): Promise<Host> {
     },
     bodyEvent(event) {
       void invoke("engine_body_event", { event });
+    },
+    onSize(callback) {
+      void listen<number>("size", (event) => callback(event.payload));
     },
     openChat() {
       void invoke("open_chat");
@@ -133,6 +157,7 @@ function createBrowserHost(): Host {
     onVisibility(callback) {
       document.addEventListener("visibilitychange", () => callback(!document.hidden));
     },
+    onSize() {},
     openChat() {
       console.log("open chat");
     },
@@ -142,13 +167,23 @@ function createBrowserHost(): Host {
       console.log(message);
     },
     async options() {
-      return { debug: params.get("debug") === "1", quality: params.get("quality") };
+      return { debug: params.get("debug") === "1", quality: params.get("quality"), size: Number(params.get("size") ?? 1), idlePreview: params.get("idle") };
     },
     async loadModel() {
       const url = params.get("model");
       if (!url) return null;
       const response = await fetch(url);
       return response.ok ? response.arrayBuffer() : null;
+    },
+    // `?clips=idle.stand,reaction.poke` loads `<slot>.vrma` files from beside the page.
+    async listClips() {
+      const names = (params.get("clips") ?? "").split(",");
+      return CLIP_SLOTS.filter((slot) => names.includes(slot));
+    },
+    async loadClip(slot) {
+      const response = await fetch(`${slot}.vrma`);
+      if (!response.ok) throw new Error(`no file for ${slot}`);
+      return response.arrayBuffer();
     },
     // A browser tab has no engine. `?walk=1` plays a back-and-forth walk so the animation can be looked at;
     // `?demo=rest|sleep|react-<kind>` shows her resting or reacting (the reaction is frozen part-way through);

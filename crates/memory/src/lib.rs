@@ -303,6 +303,29 @@ impl Memory {
         }
     }
 
+    /// Seals another file of hers next to the memory, with the same key (the planner uses this). Does nothing when
+    /// there is nowhere to save, or while locked.
+    pub fn save_beside(&self, name: &str, plain: &[u8]) -> io::Result<()> {
+        let Some(store) = self.store.as_ref().filter(|_| !self.locked) else {
+            return Ok(());
+        };
+        let sealed = vault::seal(&store.key, plain).map_err(io::Error::other)?;
+        write_replacing(&store.dir.join(name), &sealed)
+    }
+
+    /// Reads a file written by [`Memory::save_beside`]. `None` if there is none (or nowhere to look, or locked). A
+    /// file that cannot be opened with her key is renamed to `<name>.bad`, so it is neither lost nor written over.
+    pub fn load_beside(&self, name: &str) -> Option<Vec<u8>> {
+        let store = self.store.as_ref().filter(|_| !self.locked)?;
+        let path = store.dir.join(name);
+        let file = fs::read(&path).ok()?;
+        let plain = vault::open(&store.key, &file);
+        if plain.is_none() {
+            let _ = fs::rename(&path, store.dir.join(format!("{name}.bad")));
+        }
+        plain
+    }
+
     /// Writes the memory, encrypted. Does nothing while locked.
     pub fn save(&self) -> io::Result<()> {
         let Some(store) = self.store.as_ref().filter(|_| !self.locked) else {

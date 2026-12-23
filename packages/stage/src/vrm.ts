@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from "@pixiv/three-vrm";
+import { VRMHumanBoneName, VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import type { BodySegment, Character, CharacterInput } from "./character";
+import { createVRMAnimationClip, VRMAnimationLoaderPlugin, VRMLookAtQuaternionProxy, type VRMAnimation } from "@pixiv/three-vrm-animation";
+import { LOOPING, type ClipLayer, type ClipSlot } from "./clips";
 import { TARGET_HEIGHT_M } from "./character";
 import { EXPRESSIONS } from "./reactions";
 
@@ -35,18 +37,48 @@ const SIT_KICK = 0.15;
 const FLOOR_THIGH = 1.45;
 const FLOOR_KNEE = 0.35;
 /** Asleep: the spine and head fold forward (radians). */
+/** Hip to ankle on a character of standard height, for keeping the feet still in a weight shift. */
+const LEG_LENGTH_M = 0.8;
+/** A wave: how far above level the upper arm goes, how much the elbow bends, and how far the forearm swings. */
+const WAVE_LIFT = 0.15;
+const WAVE_BEND = 1.25;
+const WAVE_SWING = 0.4;
 const SLUMP_SPINE = 0.3;
 const SLUMP_HEAD = 0.5;
 const MAX_PHYSICS_STEP_S = 1 / 30;
 const MAX_PHYSICS_ELAPSED_S = 0.1;
 
+/** The bones the code pose sets afresh every frame. */
+const POSED_BONES: VRMHumanBoneName[] = [
+  "head",
+  "neck",
+  "spine",
+  "chest",
+  "leftUpperArm",
+  "rightUpperArm",
+  "rightLowerArm",
+  "leftUpperLeg",
+  "rightUpperLeg",
+  "leftLowerLeg",
+  "rightLowerLeg",
+];
+const POSED: ReadonlySet<string> = new Set(POSED_BONES);
+
+/** A loaded clip, ready to sample: one reader per bone it moves. */
+interface BoneClip {
+  seconds: number;
+  turns: { node: THREE.Object3D; name: string; at: THREE.Interpolant }[];
+  hips: { node: THREE.Object3D; at: THREE.Interpolant } | null;
+}
+
 export class VrmCharacter implements Character {
+  private readonly clips = new Map<ClipSlot, BoneClip>();
   readonly root = new THREE.Group();
   readonly label: string;
   private readonly lookAtTarget = new THREE.Object3D();
   private readonly scale: number;
   /** Where the hips sit when standing, so the walk bob can be added to it. */
-  private readonly hipsRestY: number | null;
+  private readonly hipsRest: { x: number; y: number } | null;
   readonly seatOffsetM: number;
   /**
    * The pose numbers below are written for VRM 1.0. A 0.x model faces the other way inside, so its bones read
@@ -69,7 +101,7 @@ export class VrmCharacter implements Character {
     // Stand on y = 0.
     vrm.scene.position.y -= box.min.y;
     const hips = vrm.humanoid.getNormalizedBoneNode("hips");
-    this.hipsRestY = hips?.position.y ?? null;
+    this.hipsRest = hips ? { x: hips.position.x, y: hips.position.y } : null;
     // How high the pelvis is above the feet when standing (the root is at the origin here), less a little so she
     // sits on the edge rather than with the hip joint on it.
     this.root.updateMatrixWorld(true);
@@ -94,6 +126,68 @@ export class VrmCharacter implements Character {
     return new VrmCharacter(vrm, `VRM ${meta.metaVersion ?? "?"}: ${name}`);
   }
 
+  clipSeconds(slot: ClipSlot): number | null {
+    return this.clips.get(slot)?.seconds ?? null;
+  }
+
+  async addClip(slot: ClipSlot, buffer: ArrayBuffer): Promise<void> {
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+    const gltf = await loader.parseAsync(buffer, "");
+    const animation = (gltf.userData["vrmAnimations"] as VRMAnimation[] | undefined)?.[0];
+    if (!animation) throw new Error("not a VRM animation (.vrma) file");
+    // The library wants to find this on the model before it builds a clip.
+    if (this.vrm.lookAt && !this.vrm.scene.getObjectByName("lookAtProxy")) {
+      const proxy = new VRMLookAtQuaternionProxy(this.vrm.lookAt);
+      proxy.name = "lookAtProxy";
+      this.vrm.scene.add(proxy);
+    }
+    // This fits the clip to the model: hip movement scaled to her size, and mirrored for a 0.x model.
+    const clip = createVRMAnimationClip(animation, this.vrm);
+
+    const names = new Map<string, string>();
+    for (const name of Object.values(VRMHumanBoneName)) {
+      const node = this.vrm.humanoid.getNormalizedBoneNode(name);
+      if (node) names.set(node.name, name);
+    }
+    const bones: BoneClip = { seconds: clip.duration, turns: [], hips: null };
+    for (const track of clip.tracks) {
+      const [nodeName, property] = [track.name.slice(0, track.name.lastIndexOf(".")), track.name.slice(track.name.lastIndexOf(".") + 1)];
+      const name = names.get(nodeName);
+      const node = name ? this.vrm.humanoid.getNormalizedBoneNode(name as VRMHumanBoneName) : null;
+      if (!name || !node) continue; // expressions and eye direction are not taken from clips
+      // `createInterpolant` is how three.js reads a track at a time; its type definitions leave it out.
+      const at = (track as unknown as { createInterpolant(): THREE.Interpolant }).createInterpolant();
+      if (property === "quaternion") bones.turns.push({ node, name, at });
+      else if (property === "position" && name === "hips") bones.hips = { node, at };
+    }
+    if (bones.turns.length === 0) throw new Error("the clip moves none of her bones");
+    this.clips.set(slot, bones);
+  }
+
+  /** Blends the clips over the pose just made. Bones a clip does not mention are left as they are. */
+  private applyClips(layers: ClipLayer[], gaze: { yaw: number; pitch: number }): void {
+    const turn = new THREE.Quaternion();
+    const look = new THREE.Quaternion();
+    const spot = new THREE.Vector3();
+    for (const layer of layers) {
+      const clip = this.clips.get(layer.slot);
+      if (!clip) continue;
+      const time = LOOPING.has(layer.slot) && clip.seconds > 0 ? layer.time % clip.seconds : Math.min(layer.time, clip.seconds);
+      for (const { node, name, at } of clip.turns) {
+        turn.fromArray(at.evaluate(time) as unknown as number[]);
+        // She keeps watching the pointer: her share of the turn is added to what the clip does with her head.
+        const share = name === "head" ? 0.35 : name === "neck" ? 0.15 : 0;
+        if (share) turn.multiply(look.setFromEuler(new THREE.Euler(this.mirror * gaze.pitch * share, gaze.yaw * share, 0)));
+        node.quaternion.slerp(turn, layer.weight);
+      }
+      // Sitting and dangling are placed by the Stage, so a clip's hip height would move her twice.
+      if (clip.hips && layer.slot !== "sit.edge" && layer.slot !== "held.dangle") {
+        clip.hips.node.position.lerp(spot.fromArray(clip.hips.at.evaluate(time) as unknown as number[]), layer.weight);
+      }
+    }
+  }
+
   headPosition(target: THREE.Vector3): THREE.Vector3 {
     const head = this.vrm.humanoid.getNormalizedBoneNode("head");
     this.root.updateMatrixWorld(true);
@@ -105,31 +199,56 @@ export class VrmCharacter implements Character {
     // Head and neck share the turn; the model's own look-at handles the eyes.
     const head = humanoid.getNormalizedBoneNode("head");
     const neck = humanoid.getNormalizedBoneNode("neck");
-    const { emote, slump } = input;
+    const { emote, slump, idle } = input;
     if (head) {
       head.rotation.set(
-        input.gaze.pitch * 0.35 + emote.headPitch * 0.7 + SLUMP_HEAD * slump,
-        input.gaze.yaw * 0.35 + emote.headYaw * 0.7,
-        0,
+        input.gaze.pitch * 0.35 + emote.headPitch * 0.7 + SLUMP_HEAD * slump + idle.headPitch * 0.7,
+        input.gaze.yaw * 0.35 + emote.headYaw * 0.7 + idle.headYaw * 0.7,
+        idle.headRoll * 0.7,
       );
     }
-    if (neck) neck.rotation.set(input.gaze.pitch * 0.15 + emote.headPitch * 0.3, input.gaze.yaw * 0.15 + emote.headYaw * 0.3, 0);
+    if (neck) {
+      neck.rotation.set(
+        input.gaze.pitch * 0.15 + (emote.headPitch + idle.headPitch) * 0.3,
+        input.gaze.yaw * 0.15 + (emote.headYaw + idle.headYaw) * 0.3,
+        idle.headRoll * 0.4,
+      );
+    }
 
     // Rest pose: arms down at the sides instead of the T-pose the file is saved in (animations replace this).
     const leftArm = humanoid.getNormalizedBoneNode("leftUpperArm");
     const rightArm = humanoid.getNormalizedBoneNode("rightUpperArm");
-    if (leftArm) leftArm.rotation.z = -ARM_DROP;
-    if (rightArm) rightArm.rotation.z = ARM_DROP;
+    if (leftArm) leftArm.rotation.z = -ARM_DROP + idle.armRaise;
+    if (rightArm) rightArm.rotation.z = ARM_DROP - idle.armRaise - emote.wave * (ARM_DROP + WAVE_LIFT);
 
     this.applyWalk(input.walk.blend, input.walk.phase, input.sit, input.floorSit, input.time);
 
+    // A wave: the right arm is up (above), and the forearm swings from the elbow.
+    const forearm = humanoid.getNormalizedBoneNode("rightLowerArm");
+    if (forearm) forearm.rotation.set(0, 0, emote.wave * (-WAVE_BEND + WAVE_SWING * emote.swing));
+
+    // A weight shift: the hips move sideways and the legs lean back the other way, so the feet stay where they are.
+    const hips = humanoid.getNormalizedBoneNode("hips");
+    if (hips && this.hipsRest) {
+      // A 0.x model is turned round inside, so sideways is mirrored too.
+      hips.position.x = this.hipsRest.x + (this.mirror * idle.hipsShift) / this.scale;
+    }
+    const lean = -idle.hipsShift / LEG_LENGTH_M;
+    for (const name of ["leftUpperLeg", "rightUpperLeg"] as const) {
+      const leg = humanoid.getNormalizedBoneNode(name);
+      if (leg) leg.rotation.z = lean;
+    }
+
     // Breathing: a slight chest lift. Asleep, the whole spine folds forward as well.
     const spine = humanoid.getNormalizedBoneNode("spine");
-    if (spine) spine.rotation.x = SLUMP_SPINE * slump;
+    if (spine) spine.rotation.set(SLUMP_SPINE * slump, 0, idle.spineRoll);
     const chest = humanoid.getNormalizedBoneNode("chest") ?? spine;
-    if (chest) chest.rotation.x = -input.breath * 0.015 + (chest === spine ? SLUMP_SPINE * slump : 0);
+    if (chest) chest.rotation.x = -input.breath * 0.015 + idle.chestPitch + (chest === spine ? SLUMP_SPINE * slump : 0);
 
     if (this.mirror === -1) this.mirrorPose();
+    // Every bone is set from the code pose first, so a clip that ends or fades leaves nothing behind.
+    this.resetUnposed();
+    this.applyClips(input.clips, input.gaze);
 
     this.lookAtTarget.position.copy(input.lookTarget);
     this.root.worldToLocal(this.lookAtTarget.position);
@@ -138,7 +257,10 @@ export class VrmCharacter implements Character {
       // VRM 0.x has no standard "surprised" face; models that have one carry it as a custom "Surprised".
       const custom = name.charAt(0).toUpperCase() + name.slice(1);
       const own = expressionManager?.getExpression?.(custom) ? custom : name;
-      expressionManager?.setValue(own, name === emote.expression ? emote.weight : 0);
+      const reacting = name === emote.expression ? emote.weight : 0;
+      // An idle smile shows only as far as no reaction is using the face.
+      const smile = name === "relaxed" && !emote.expression ? idle.smile : 0;
+      expressionManager?.setValue(own, reacting + smile);
     }
 
     // Advance physics in small steps. One long step (a slow render tier, a stalled frame) makes spring bones
@@ -148,22 +270,18 @@ export class VrmCharacter implements Character {
     for (let i = 0; i < steps; i++) this.vrm.update(elapsed / steps);
   }
 
+  /** Returns the bones only clips move to rest. Without this they would stay where the last clip left them. */
+  private resetUnposed(): void {
+    for (const clip of this.clips.values()) {
+      for (const { node, name } of clip.turns) if (!POSED.has(name)) node.quaternion.identity();
+      if (clip.hips && this.hipsRest) clip.hips.node.position.z = 0;
+    }
+  }
+
   /** Flips x and z on every bone `update` poses. All of them are set afresh each frame, so this never adds up. */
   private mirrorPose(): void {
-    const posed: VRMHumanBoneName[] = [
-      "head",
-      "neck",
-      "spine",
-      "chest",
-      "leftUpperArm",
-      "rightUpperArm",
-      "leftUpperLeg",
-      "rightUpperLeg",
-      "leftLowerLeg",
-      "rightLowerLeg",
-    ];
     // A set, because a model without a chest must not have its spine flipped twice.
-    const nodes = new Set(posed.map((name) => this.vrm.humanoid.getNormalizedBoneNode(name)));
+    const nodes = new Set(POSED_BONES.map((name) => this.vrm.humanoid.getNormalizedBoneNode(name)));
     for (const node of nodes) {
       if (!node) continue;
       node.rotation.x = -node.rotation.x;
@@ -201,8 +319,8 @@ export class VrmCharacter implements Character {
       }
     }
     const hips = bone("hips");
-    if (hips && this.hipsRestY !== null) {
-      hips.position.y = this.hipsRestY - Math.abs(Math.cos(phase)) * HIP_BOB * blend * Math.max(0, 1 - sit - floorSit);
+    if (hips && this.hipsRest !== null) {
+      hips.position.y = this.hipsRest.y - Math.abs(Math.cos(phase)) * HIP_BOB * blend * Math.max(0, 1 - sit - floorSit);
     }
   }
 

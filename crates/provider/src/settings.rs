@@ -30,7 +30,15 @@ pub struct Settings {
     pub gravity: bool,
     /// The life simulation: discontinued (ADR-0036), kept as a switch that is off.
     pub life_simulation: bool,
+    /// How big she is drawn, as a share of the normal size. Read it with [`Settings::size`], which keeps it sensible.
+    pub size: f64,
+    /// Whether she stays in front of other windows.
+    pub always_on_top: bool,
 }
+
+/// The smallest and largest she can be drawn.
+pub const MIN_SIZE: f64 = 0.6;
+pub const MAX_SIZE: f64 = 1.5;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -44,6 +52,8 @@ impl Default for Settings {
             remember: true,
             gravity: false,
             life_simulation: false,
+            size: 1.0,
+            always_on_top: true,
         }
     }
 }
@@ -87,6 +97,24 @@ impl Settings {
             put("COMPANION_API_KEY", key);
         }
         vars
+    }
+
+    /// The size within its limits, whatever the file says.
+    pub fn size(&self) -> f64 {
+        if self.size.is_finite() {
+            self.size.clamp(MIN_SIZE, MAX_SIZE)
+        } else {
+            1.0
+        }
+    }
+
+    /// Takes from `stored` everything the AI form does not show, so that saving the form cannot reset it.
+    pub fn keep_hers(&mut self, stored: &Settings) {
+        self.remember = stored.remember;
+        self.gravity = stored.gravity;
+        self.life_simulation = stored.life_simulation;
+        self.size = stored.size;
+        self.always_on_top = stored.always_on_top;
     }
 
     /// Checks the whole combination as if it were being started, returning the reason it would not work.
@@ -225,6 +253,42 @@ mod tests {
         // An older settings file without the field means "yes".
         let old: Settings = serde_json::from_str(r#"{"provider":"off"}"#).unwrap();
         assert!(old.remember);
+    }
+
+    #[test]
+    fn her_size_stays_within_limits() {
+        assert_eq!(Settings::default().size(), 1.0);
+        let at = |size| {
+            Settings {
+                size,
+                ..Settings::default()
+            }
+            .size()
+        };
+        assert_eq!(at(9.0), MAX_SIZE);
+        assert_eq!(at(0.0), MIN_SIZE);
+        assert_eq!(at(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn saving_the_ai_form_keeps_the_choices_about_her() {
+        let stored = Settings {
+            remember: false,
+            gravity: true,
+            size: 1.3,
+            always_on_top: false,
+            ..Settings::default()
+        };
+        let mut from_form = anthropic();
+        from_form.keep_hers(&stored);
+        assert_eq!(from_form.provider, "anthropic");
+        assert_eq!(
+            Settings {
+                provider: "off".into(),
+                ..from_form
+            },
+            stored
+        );
     }
 
     #[test]

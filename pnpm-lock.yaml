@@ -19,6 +19,9 @@ importers:
       '@pixiv/three-vrm':
         specifier: ^3
         version: 3.6.1(three@0.187.0)
+      '@pixiv/three-vrm-animation':
+        specifier: ^3
+        version: 3.6.1(three@0.187.0)
       '@tauri-apps/api':
         specifier: ^2
         version: 2.13.0
@@ -206,6 +209,11 @@ packages:
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
 
+  '@pixiv/three-vrm-animation@3.6.1':
+    resolution: {integrity: sha512-mfWyksV3h6gXDjI1VYnrs6Z6U2eAG/H6W5n0Ax/Vx1BSxdumIggS+vfryV2FK2zyzp1YXDjgq1gslKurKOshmA==}
+    peerDependencies:
+      three: '>=0.137'
+
   '@pixiv/three-vrm-core@3.6.1':
     resolution: {integrity: sha512-Eo+bEpXDuon9yfTzqZ3gEIidrxmBOxPksvCT8zgZBDBamziOY91h9EGD+uziRCCRyr4TMzJSwkJnQnLRRIx1HA==}
     peerDependencies:
@@ -264,6 +272,9 @@ packages:
 
   '@pixiv/types-vrmc-vrm-1.0@3.6.1':
     resolution: {integrity: sha512-uV1gxRI0IzGdz0eHWjgVHFl6q+NoAHi6OU1nllaY7k7b4tbr7WQ7FVwRwFzqOfxwnJK0aC1V3NiMZ6Bd6USEQA==}
+
+  '@pixiv/types-vrmc-vrm-animation-1.0@3.6.1':
+    resolution: {integrity: sha512-YrayjTfrB85TzbTyr01DNBSl3/7WG3q5+Jm7XlgVjSrHMUAu7gm88DY53PHy7M6WTabj97ZR00I7pg8tFUf3Wg==}
 
   '@rollup/rollup-android-arm-eabi@4.71.1':
     resolution: {integrity: sha512-fjrqCsxCK3mDnavo+hryrEbNpQFq2OzxPdYRPbJMnZ6462VKyv2Y+z8fWh/CZq+ET/vFmluDCRn8qkxt3ZpPUQ==}
@@ -837,6 +848,13 @@ snapshots:
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
 
+  '@pixiv/three-vrm-animation@3.6.1(three@0.187.0)':
+    dependencies:
+      '@pixiv/three-vrm-core': 3.6.1(three@0.187.0)
+      '@pixiv/types-vrmc-vrm-1.0': 3.6.1
+      '@pixiv/types-vrmc-vrm-animation-1.0': 3.6.1
+      three: 0.187.0
+
   '@pixiv/three-vrm-core@3.6.1(three@0.187.0)':
     dependencies:
       '@pixiv/types-vrm-0.0': 3.6.1
@@ -898,6 +916,10 @@ snapshots:
   '@pixiv/types-vrmc-springbone-limit-1.0@3.6.1': {}
 
   '@pixiv/types-vrmc-vrm-1.0@3.6.1': {}
+
+  '@pixiv/types-vrmc-vrm-animation-1.0@3.6.1':
+    dependencies:
+      '@pixiv/types-vrmc-vrm-1.0': 3.6.1
 
   '@rollup/rollup-android-arm-eabi@4.71.1':
     optional: true

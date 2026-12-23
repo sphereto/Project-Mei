@@ -19,9 +19,12 @@ export interface Emote {
   headPitch: number;
   /** A small hop, in meters. */
   bob: number;
+  /** How far one hand is raised to wave, 0 to 1, and where the hand is in its swing (-1 to 1). */
+  wave: number;
+  swing: number;
 }
 
-export const NEUTRAL: Emote = { expression: null, weight: 0, headYaw: 0, headPitch: 0, bob: 0 };
+export const NEUTRAL: Emote = { expression: null, weight: 0, headYaw: 0, headPitch: 0, bob: 0, wave: 0, swing: 0 };
 
 /** 0 to 1 and back to 0: eases in over `attack`, holds, eases out over `release` (all in seconds). */
 export function envelope(elapsedS: number, durationS: number, attack: number, release: number): number {
@@ -45,6 +48,8 @@ interface Recipe {
   hop?: [number, number];
   /** Slow side-to-side sway (radians). */
   sway?: number;
+  /** Raises a hand and waves it. */
+  wave?: boolean;
 }
 
 const RECIPES: Record<string, Recipe> = {
@@ -57,6 +62,8 @@ const RECIPES: Record<string, Recipe> = {
   // She turns to you while she answers: a soft smile and a small attentive nod.
   talk: { expression: "relaxed", weight: 0.45, nod: [0.05, 5], pitch: -0.03 },
   // After a fall: a start and a little hop, or woozy and swaying.
+  // Something is due: she waves to catch your eye.
+  alert: { expression: "happy", weight: 0.8, hop: [0.015, 8], wave: true },
   startled: { expression: "surprised", weight: 0.9, pitch: -0.1, hop: [0.02, 10] },
   dizzy: { expression: "sad", weight: 0.5, pitch: 0.2, sway: 0.25, shake: [0.1, 5] },
 };
@@ -78,6 +85,8 @@ export function emoteFor(kind: string, elapsedMs: number, durationMs: number): E
     headYaw: (shake + sway) * e,
     headPitch: ((recipe.pitch ?? 0) + nod) * e,
     bob: hop * e,
+    wave: recipe.wave ? envelope(t, total, 0.4, Math.min(0.6, total / 2)) : 0,
+    swing: recipe.wave ? Math.sin(t * 9) : 0,
   };
 }
 

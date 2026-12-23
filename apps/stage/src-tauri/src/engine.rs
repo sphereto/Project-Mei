@@ -5,6 +5,7 @@
 //! There is no polling. The thread waits on a channel with a timeout equal to "time until the brain's next
 //! deadline", so it wakes up exactly when something changes or when the Stage asks for something.
 
+use crate::plans::{self, PlanOp, PlansView};
 use brain::life::{self, Loaded};
 use brain::{ActivitiesProfile, BodyView, Brain, Event, Floor, Perch};
 use memory::Memory;
@@ -73,6 +74,11 @@ enum Command {
         op: MemoryOp,
         reply: Sender<MemoryView>,
     },
+    /// Reminders and the to-do list: look, or change something.
+    Plans {
+        op: PlanOp,
+        reply: Sender<PlansView>,
+    },
     /// Her behaviour switches changed (see `Mode`).
     Mode(Mode),
     /// The AI settings changed: build the provider again.
@@ -119,6 +125,17 @@ impl EngineHandle {
         self.commands
             .send(Command::Chat { text })
             .map_err(|_| "the engine has stopped".to_string())
+    }
+
+    /// Looks at or edits reminders and to-dos. Blocks for a moment.
+    pub fn plans(&self, op: PlanOp) -> Result<PlansView, String> {
+        let (reply, answer) = mpsc::channel();
+        self.commands
+            .send(Command::Plans { op, reply })
+            .map_err(|_| "the engine has stopped".to_string())?;
+        answer
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "the engine did not answer".to_string())
     }
 
     /// Applies the behaviour switches. Does not wait.
@@ -227,8 +244,10 @@ pub fn spawn(app: AppHandle) -> Result<EngineHandle, String> {
     if memory.is_locked() {
         eprintln!("warning: her saved memory could not be opened; it is left as it is");
     }
+    let plans = plans::Plans::open(&memory);
     let mut services = Services {
         rebuild,
+        plans,
         memory,
         settings_file: settings_file.clone(),
     };
@@ -384,6 +403,7 @@ const PROMPT_FACTS: usize = 6;
 struct Services {
     rebuild: Rebuild,
     memory: Memory,
+    plans: plans::Plans,
     settings_file: Option<PathBuf>,
 }
 
@@ -723,7 +743,10 @@ fn run(
     loop {
         let wait = brain.next_deadline_ms().saturating_sub(now_ms());
         let until_save = next_save.saturating_duration_since(Instant::now());
-        let wait = Duration::from_millis(wait).min(until_save);
+        let mut wait = Duration::from_millis(wait).min(until_save);
+        if let Some(until_due) = services.plans.until_next(unix_ms()) {
+            wait = wait.min(until_due);
+        }
         let command = match inbox.recv_timeout(wait) {
             Ok(command) => Some(command),
             Err(RecvTimeoutError::Timeout) => None,
@@ -747,6 +770,17 @@ fn run(
             }
             // With no Stage window this goes nowhere, which is fine: the next attach reports the current state.
             let _ = announce(app, event);
+        }
+
+        // Reminders that have come due.
+        if let Some(line) = services.plans.ring(&services.memory, unix_ms()) {
+            let event = brain.announce(now_ms(), &line);
+            if crate::logging() {
+                eprintln!("[engine] due: {line}");
+            }
+            let _ = announce(app, event);
+            let _ = app.emit("plans-changed", ());
+            let _ = app.emit("plans-due", ());
         }
 
         if let Some(Command::Shutdown { reply }) = command {
@@ -788,6 +822,19 @@ fn run(
             }
         } else if let Some(Command::Chat { text }) = command {
             let now = now_ms();
+            // A request about reminders or the list is carried out here. It is not learned from, not kept in the
+            // transcript and never sent to an AI.
+            if let Some(line) = services.plans.chat(&services.memory, &text, unix_ms()) {
+                let event = brain.chat_with(now, &text, Some(line));
+                if let Some(turn) = event {
+                    if crate::logging() {
+                        eprintln!("[engine] plans: {text:?} -> {:?}", turn.reply);
+                    }
+                    let _ = announce(app, turn.event);
+                }
+                let _ = app.emit("plans-changed", ());
+                continue;
+            }
             let mut asked = false;
             // Learn first, so an answer to "my name is Sam" can already use the name.
             let learned = services.memory.learn(unix_ms(), &text);
@@ -843,6 +890,10 @@ fn run(
                 save_budget(state);
             }
             answer(brain, app, &mut ai, &mut services.memory, &user, text, now);
+        } else if let Some(Command::Plans { op, reply }) = command {
+            let view = services.plans.edit(&services.memory, op, unix_ms());
+            let _ = app.emit("plans-changed", ());
+            let _ = reply.send(view);
         } else if let Some(Command::Memory { op, reply }) = command {
             let now = unix_ms();
             // Something being forgotten must not ride along in the AI's short-term conversation either.
@@ -875,6 +926,8 @@ fn run(
             };
             if changed {
                 after_memory_change(brain, &services.memory, now);
+                // Unlocking makes the saved plans readable again.
+                services.plans.reload(&services.memory);
             }
             let mut view = memory_view(&services.memory, now);
             view.recovery_key = recovery_key;

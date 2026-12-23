@@ -24,7 +24,7 @@
       .line { max-width: 80%; padding: 8px 12px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
       .her { align-self: flex-start; background: var(--her); border-bottom-left-radius: 4px; }
       .you { align-self: flex-end; background: var(--you); border-bottom-right-radius: 4px; }
-      form { display: flex; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+      #form { display: flex; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--line); background: var(--panel); }
       input { flex: 1; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
         border-radius: 10px; padding: 9px 12px; outline: none; }
       input:focus { border-color: var(--accent); }
@@ -77,16 +77,48 @@
       #settings h3:first-child { margin-top: 0; }
       #settings .switch { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 14px; }
       #settings .switch input { flex: none; width: auto; }
+      #clipsfolder { user-select: all; overflow-wrap: anywhere; font-family: monospace; }
       #settings summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+      #plansbtn { background: transparent; color: var(--muted); padding: 4px 8px; font-size: 13px; border: 1px solid var(--line); margin-right: 6px; }
+      #plans { display: none; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-y: auto; max-height: 58%; min-height: 0; }
+      #plans.open { display: block; }
+      #plans h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      #plans ul { list-style: none; margin: 0; padding: 0; }
+      #plans li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+      #plans li .what { flex: 1; overflow-wrap: anywhere; }
+      #plans li small { display: block; color: var(--muted); font-size: 11px; }
+      #plans li.ticked .what { text-decoration: line-through; color: var(--muted); }
+      #plans li input { flex: none; }
+      #plans li button { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 3px 9px; font-size: 12px; }
+      #plans #due li { background: var(--her); border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; border: 0; }
+      #plans #due li button.main { background: var(--accent); color: #fff; border: 0; }
+      #plans form:not(.row) { display: block; padding: 0; border: 0; margin-top: 6px; }
+      #plans form.row, #plans .row { display: flex; gap: 6px; padding: 0; border: 0; margin-top: 6px; }
+      #plans form input[type="text"], #plans #remindat { width: 100%; box-sizing: border-box; min-width: 0; }
+      #plans form select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+      #plans form button { padding: 6px 12px; }
+      #plans .note { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
       button:disabled { opacity: 0.5; cursor: default; }
     </style>
   </head>
   <body>
-    <header><button id="memorybtn" type="button" aria-expanded="false" aria-controls="memory" class="quiethead">Memory</button><button id="gear" type="button" aria-expanded="false" aria-controls="settings">Settings</button></header>
+    <header><button id="plansbtn" type="button" aria-expanded="false" aria-controls="plans">Plans</button><button id="memorybtn" type="button" aria-expanded="false" aria-controls="memory" class="quiethead">Memory</button><button id="gear" type="button" aria-expanded="false" aria-controls="settings">Settings</button></header>
     <section id="settings" aria-label="Settings">
       <h3>Her</h3>
       <label class="switch"><input id="gravity" type="checkbox" /> Fall to the taskbar or windows when I let go</label>
       <p class="note">Off: she stays wherever you leave her.</p>
+      <label for="size">Size <span id="sizevalue"></span></label>
+      <input id="size" type="range" min="60" max="150" step="5" />
+      <label class="switch"><input id="ontop" type="checkbox" /> Always on top of other windows</label>
+      <label class="switch"><input id="autostart" type="checkbox" /> Start with Windows</label>
+      <p id="autonote" class="note" hidden>Only available in the Windows app.</p>
+      <details>
+        <summary>Animation clips</summary>
+        <p class="note">Put .vrma files in this folder, then restart her:</p>
+        <p id="clipsfolder" class="note"></p>
+        <p id="clipsfound" class="note"></p>
+        <p class="note">Names: idle.stand, idle.look_around, idle.shift_weight, idle.stretch, idle.tilt_head, reaction.pat, reaction.poke, reaction.alert, sit.edge, held.dangle</p>
+      </details>
       <details>
         <summary>Discontinued</summary>
         <label class="switch"><input id="life" type="checkbox" /> Life simulation</label>
@@ -147,6 +179,32 @@
         <button id="memclose" type="button" class="quiet">Close</button>
       </div>
       <div id="memmsg" class="note" role="status"></div>
+    </section>
+    <section id="plans" aria-label="Reminders and to-do list">
+      <ul id="due"></ul>
+      <h3>Reminders</h3>
+      <ul id="reminders"></ul>
+      <form id="remindform" autocomplete="off">
+        <input id="remindtext" type="text" maxlength="200" placeholder="Remind me to…" aria-label="Reminder" required />
+        <div class="row">
+          <input id="remindat" type="datetime-local" aria-label="When" required />
+          <select id="remindrepeat" aria-label="Repeat">
+            <option value="once">Once</option>
+            <option value="daily">Every day</option>
+            <option value="weekdays">Weekdays</option>
+            <option value="weekly">Every week</option>
+          </select>
+          <button type="submit">Add</button>
+        </div>
+      </form>
+      <h3>To do</h3>
+      <ul id="todos"></ul>
+      <form id="todoform" autocomplete="off" class="row">
+        <input id="todotext" type="text" maxlength="200" placeholder="Add to the list…" aria-label="To do" required />
+        <button type="submit">Add</button>
+      </form>
+      <p class="note">You can also just tell her: “remind me at 5 to call mom”, “timer 10 minutes”, “add milk to my list”.</p>
+      <p id="plansmsg" class="note" role="status"></p>
     </section>
     <div id="log" role="log" aria-live="polite"></div>
     <form id="form" autocomplete="off">

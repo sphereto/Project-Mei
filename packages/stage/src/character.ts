@@ -1,4 +1,6 @@
 import type * as THREE from "three";
+import type { ClipLayer, ClipSlot } from "./clips";
+import type { IdlePose } from "./idle";
 import type { Emote } from "./reactions";
 
 /** What the stage tells a character every frame. */
@@ -25,6 +27,10 @@ export interface CharacterInput {
   slump: number;
   /** A reaction in progress: expression, head movement and hop. */
   emote: Emote;
+  /** Small movements while nothing else is going on. */
+  idle: IdlePose;
+  /** Animation clips to lay over the pose made in code. */
+  clips: ClipLayer[];
 }
 
 /** Locomotion state for the walk cycle. */
@@ -53,6 +59,10 @@ export interface Character {
   /** World position of the head, used as the gaze origin. */
   headPosition(target: THREE.Vector3): THREE.Vector3;
   update(input: CharacterInput): void;
+  /** Reads a .vrma file into a slot. Throws if it cannot be used. */
+  addClip(slot: ClipSlot, buffer: ArrayBuffer): Promise<void>;
+  /** How long the clip in a slot lasts, or null when the slot is empty. */
+  clipSeconds(slot: ClipSlot): number | null;
   /** Forget physics history. Call after moving the character, or hair and cloth would be flung to catch up. */
   resetPhysics(): void;
   segments(): BodySegment[];

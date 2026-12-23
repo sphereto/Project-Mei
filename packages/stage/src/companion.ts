@@ -5,6 +5,7 @@
 
 import { Transcript, describeAi, type AiView } from "./chatlog";
 import { earlierLines, fadedReason, memoryNote, splitFacts, type FactView, type MemoryView } from "./memoryview";
+import { dueSoon, plansWhen, type PlansView } from "./plansview";
 import { fieldsFor, formFrom, keyNote, settingsFrom, type SettingsView } from "./aisettings";
 
 const log = document.getElementById("log") as HTMLDivElement;
@@ -361,28 +362,197 @@ async function setUpMemory(): Promise<void> {
 if ("__TAURI_INTERNALS__" in window) void setUpMemory();
 else memoryBtn.hidden = true;
 
+// ---- reminders and the to-do list ----------------------------------------------------------------
+
+async function setUpPlans(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  const box = $<HTMLElement>("plans");
+  const button = $<HTMLButtonElement>("plansbtn");
+  const message = $<HTMLElement>("plansmsg");
+  const when = $<HTMLInputElement>("remindat");
+
+  const send = (op: Record<string, unknown>): Promise<void> =>
+    invoke<PlansView>("plans_edit", { op }).then(
+      (view) => show(view),
+      (error) => {
+        message.textContent = String(error);
+      },
+    );
+  const row = (text: string, detail: string, actions: [string, Record<string, unknown>][]): HTMLLIElement => {
+    const li = document.createElement("li");
+    const what = document.createElement("span");
+    what.className = "what";
+    what.textContent = text; // textContent: what you typed is not markup
+    if (detail) {
+      const small = document.createElement("small");
+      small.textContent = detail;
+      what.append(small);
+    }
+    li.append(what);
+    for (const [label, op] of actions) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.setAttribute("aria-label", `${label}: ${text}`);
+      if (label === "Done") b.className = "main";
+      b.addEventListener("click", () => void send(op));
+      li.append(b);
+    }
+    return li;
+  };
+  const empty = (text: string): HTMLLIElement => {
+    const li = row(text, "", []);
+    li.querySelector(".what")?.setAttribute("style", "color: var(--muted)");
+    return li;
+  };
+  const open = (yes: boolean): void => {
+    box.classList.toggle("open", yes);
+    button.setAttribute("aria-expanded", String(yes));
+    if (!yes) return;
+    // One panel at a time.
+    panel.classList.remove("open");
+    memoryPanel.classList.remove("open");
+    message.textContent = "";
+    when.value = dueSoon(new Date());
+    log.scrollTop = log.scrollHeight; // the panel made the chat shorter: keep the newest line in view
+  };
+  function show(view: PlansView): void {
+    const now = Date.now();
+    const ringing = view.reminders.filter((r) => r.ringing);
+    const waiting = view.reminders.filter((r) => !r.ringing);
+    $<HTMLUListElement>("due").replaceChildren(
+      ...ringing.map((r) =>
+        row(r.text, `Due ${plansWhen(r.atMs, now)}`, [
+          ["Done", { type: "done", id: r.id }],
+          ["Snooze 10 min", { type: "snooze", id: r.id, minutes: 10 }],
+        ]),
+      ),
+    );
+    const list = waiting.map((r) =>
+      row(r.text, plansWhen(r.atMs, now, r.repeat), [["Delete", { type: "remove", id: r.id }]]),
+    );
+    $<HTMLUListElement>("reminders").replaceChildren(...(list.length ? list : [empty("Nothing coming up.")]));
+    const todos = view.todos.map((t) => {
+      const li = row(t.text, "", [["Delete", { type: "remove", id: t.id }]]);
+      li.classList.toggle("ticked", t.done);
+      const tick = document.createElement("input");
+      tick.type = "checkbox";
+      tick.checked = t.done;
+      tick.setAttribute("aria-label", `Done: ${t.text}`);
+      tick.addEventListener("change", () => void send({ type: "todoDone", id: t.id, done: tick.checked }));
+      li.prepend(tick);
+      return li;
+    });
+    $<HTMLUListElement>("todos").replaceChildren(...(todos.length ? todos : [empty("The list is empty.")]));
+    if (view.problem) message.textContent = view.problem;
+    else if (!view.saved) message.textContent = "These are not being saved: they will be gone when she quits.";
+    button.textContent = ringing.length ? `Plans (${ringing.length} due)` : "Plans";
+    // Something waiting for an answer is shown without being asked for.
+    if (ringing.length && !box.classList.contains("open")) open(true);
+  }
+  const refresh = (): void => {
+    invoke<PlansView>("plans_get").then(show, () => {});
+  };
+
+  button.addEventListener("click", () => {
+    open(!box.classList.contains("open"));
+    refresh();
+  });
+  for (const other of [gear, memoryBtn]) other.addEventListener("click", () => open(false));
+  $<HTMLFormElement>("remindform").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = $<HTMLInputElement>("remindtext");
+    const atMs = new Date(when.value).getTime(); // the box holds local time
+    const repeat = $<HTMLSelectElement>("remindrepeat").value;
+    message.textContent = "";
+    if (!Number.isFinite(atMs) || (repeat === "once" && atMs <= Date.now())) {
+      message.textContent = "Pick a time that is still to come.";
+      return;
+    }
+    void send({ type: "add", text: text.value, atMs, repeat }).then(() => {
+      text.value = "";
+    });
+  });
+  $<HTMLFormElement>("todoform").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = $<HTMLInputElement>("todotext");
+    message.textContent = "";
+    void send({ type: "addTodo", text: text.value }).then(() => {
+      text.value = "";
+    });
+  });
+  await listen("plans-changed", refresh);
+  refresh();
+}
+
+if ("__TAURI_INTERNALS__" in window) void setUpPlans();
+else $<HTMLButtonElement>("plansbtn").hidden = true;
+
 // ---- how she behaves -------------------------------------------------------------------------------
 
 async function setUpHer(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   const gravity = $<HTMLInputElement>("gravity");
   const life = $<HTMLInputElement>("life");
+  const size = $<HTMLInputElement>("size");
+  const onTop = $<HTMLInputElement>("ontop");
+  const autostart = $<HTMLInputElement>("autostart");
   const message = $<HTMLElement>("hermsg");
+  const fail = (error: unknown): void => {
+    message.textContent = String(error);
+  };
+  const showSize = (): void => {
+    $<HTMLElement>("sizevalue").textContent = `${size.value}%`;
+  };
   const load = async (): Promise<void> => {
-    const view = await invoke<{ gravity: boolean; lifeSimulation: boolean; canSave: boolean }>("her_get");
+    const view = await invoke<HerView>("her_get");
     gravity.checked = view.gravity;
     life.checked = view.lifeSimulation;
+    size.value = String(Math.round(view.size * 100));
+    showSize();
+    onTop.checked = view.alwaysOnTop;
+    autostart.checked = view.startWithWindows === true;
+    autostart.disabled = view.startWithWindows === null;
+    $<HTMLElement>("autonote").hidden = view.startWithWindows !== null;
     message.textContent = view.canSave ? "" : "This run does not save these choices.";
+    $<HTMLElement>("clipsfolder").textContent = view.clipsFolder ?? "(this run has no folder)";
+    $<HTMLElement>("clipsfound").textContent = `Files found: ${view.clips.join(", ") || "none"}`;
   };
-  // Each box applies as soon as it is ticked; there is no Save button for these.
+  // Each choice applies as soon as it is made; there is no Save button for these.
   const apply = (): void => {
-    invoke("her_set", { gravity: gravity.checked, lifeSimulation: life.checked }).catch((error) => {
-      message.textContent = String(error);
-    });
+    message.textContent = "";
+    const choices = {
+      gravity: gravity.checked,
+      lifeSimulation: life.checked,
+      size: Number(size.value) / 100,
+      alwaysOnTop: onTop.checked,
+    };
+    invoke("her_set", { choices }).catch(fail);
   };
-  gravity.addEventListener("change", apply);
-  life.addEventListener("change", apply);
+  for (const box of [gravity, life, onTop, size]) box.addEventListener("change", apply);
+  size.addEventListener("input", showSize); // the number follows the slider; she resizes when it is let go
+  autostart.addEventListener("change", () => {
+    message.textContent = "";
+    invoke("autostart_set", { enabled: autostart.checked }).catch((error) => {
+      autostart.checked = !autostart.checked;
+      fail(error);
+    });
+  });
+  // The entry can be changed outside the app, so read it again each time the panel is opened.
+  gear.addEventListener("click", () => void load().catch(fail));
   await load();
+}
+
+interface HerView {
+  gravity: boolean;
+  lifeSimulation: boolean;
+  size: number;
+  alwaysOnTop: boolean;
+  startWithWindows: boolean | null;
+  canSave: boolean;
+  clipsFolder: string | null;
+  clips: string[];
 }
 
 if ("__TAURI_INTERNALS__" in window) void setUpHer();

@@ -21,6 +21,7 @@ brain = { path = "../../../crates/brain" }
 sim = { path = "../../../crates/sim" }
 provider = { path = "../../../crates/provider" }
 memory = { path = "../../../crates/memory" }
+planner = { path = "../../../crates/planner" }
 egress = { path = "../../../crates/egress" }
 
 [lints.rust]

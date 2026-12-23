@@ -24,6 +24,8 @@ async function main(): Promise<void> {
       host,
       quality: resolveQuality(options.quality),
       floorMarginPx: options.floorMarginPx,
+      size: options.size,
+      idlePreview: options.idlePreview,
     });
   } catch (error) {
     host.log(`could not start WebGL: ${String(error)}`);
@@ -33,10 +35,23 @@ async function main(): Promise<void> {
   const character = await loadCharacter(host);
   host.log(`character: ${character.label}`);
   stage.setCharacter(character);
+  await loadClips(host, character);
   // The first frame is drawn at once (the window stays hidden until it exists). She is invisible until the engine
   // says where she is, so she appears in the right place rather than jumping into it.
   stage.start();
   await stage.attachToEngine();
+}
+
+/** Puts the user's animation clips into their slots. A file that cannot be used is reported and skipped. */
+async function loadClips(host: Awaited<ReturnType<typeof createHost>>, character: Character): Promise<void> {
+  for (const slot of await host.listClips()) {
+    try {
+      await character.addClip(slot, await host.loadClip(slot));
+      host.log(`clip loaded: ${slot} (${character.clipSeconds(slot)?.toFixed(1)} s)`);
+    } catch (error) {
+      host.log(`clip ${slot} was not used: ${String(error)}`);
+    }
+  }
 }
 
 /** Loads the development VRM if there is one, otherwise shows the placeholder figure. */

@@ -13,8 +13,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clips;
 mod engine;
 mod perception;
+mod plans;
 
 use brain::{BodyView, Floor};
 use overlay_core::{ClickThrough, HitMap, Shape, sample_interval_ms, should_hide};
@@ -28,8 +30,8 @@ use tauri::ipc::Response;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, RunEvent, State,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 const STAGE: &str = "stage";
@@ -226,9 +228,7 @@ fn ai_settings_save(
     // "Remember what we talk about" belongs to the memory panel. This panel never changes it, whatever the page sent.
     let mut settings = settings;
     let stored = provider::settings::Settings::load(path);
-    settings.remember = stored.remember;
-    settings.gravity = stored.gravity;
-    settings.life_simulation = stored.life_simulation;
+    settings.keep_hers(&stored);
     settings.validate(effective_key.as_deref())?;
     if let Some(key) = &new_key {
         platform_win::credential::write(provider::settings::KEY_NAME, key)
@@ -240,49 +240,113 @@ fn ai_settings_save(
     engine.reconfigure()
 }
 
-/// Her behaviour switches, as the settings panel shows them.
+/// The choices about her, as the settings panel shows them.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HerView {
     gravity: bool,
     life_simulation: bool,
+    size: f64,
+    always_on_top: bool,
+    /// `None` where "start with Windows" does not exist.
+    start_with_windows: Option<bool>,
     can_save: bool,
+    /// Where animation clips go, and which slots have one.
+    clips_folder: Option<String>,
+    clips: Vec<&'static str>,
 }
 
-#[tauri::command]
-fn her_get(file: State<'_, engine::SettingsFile>) -> HerView {
-    let settings = file
+/// The same choices coming back from the panel.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HerChoices {
+    gravity: bool,
+    life_simulation: bool,
+    size: f64,
+    always_on_top: bool,
+}
+
+/// A full-screen app is in front.
+struct Fullscreen(AtomicBool);
+
+/// Whether the Stage stays in front. Shared with the cursor thread, which re-asserts it.
+struct OnTop(AtomicBool);
+
+fn saved_settings(app: &AppHandle) -> provider::settings::Settings {
+    app.state::<engine::SettingsFile>()
         .0
         .as_deref()
         .map(provider::settings::Settings::load)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn her_get(app: AppHandle) -> HerView {
+    let settings = saved_settings(&app);
     HerView {
         gravity: settings.gravity,
         life_simulation: settings.life_simulation,
-        can_save: file.0.is_some(),
+        size: settings.size(),
+        always_on_top: settings.always_on_top,
+        start_with_windows: platform_win::autostart::is_enabled(),
+        can_save: app.state::<engine::SettingsFile>().0.is_some(),
+        clips_folder: clips::folder(&app).map(|dir| dir.display().to_string()),
+        clips: clips::found(&app),
     }
 }
 
-/// Saves the behaviour switches and applies them at once.
+/// Saves the choices and applies them at once.
 #[tauri::command]
 fn her_set(
-    gravity: bool,
-    life_simulation: bool,
+    app: AppHandle,
+    choices: HerChoices,
     file: State<'_, engine::SettingsFile>,
     engine: State<'_, engine::EngineHandle>,
 ) -> Result<(), String> {
+    let mut settings = saved_settings(&app);
+    let old_size = settings.size();
+    settings.gravity = choices.gravity;
+    settings.life_simulation = choices.life_simulation;
+    settings.size = choices.size;
+    settings.size = settings.size();
+    settings.always_on_top = choices.always_on_top;
     if let Some(path) = file.0.as_deref() {
-        let mut settings = provider::settings::Settings::load(path);
-        settings.gravity = gravity;
-        settings.life_simulation = life_simulation;
         settings
             .save(path)
             .map_err(|e| format!("could not save: {e}"))?;
     }
+    app.state::<OnTop>()
+        .0
+        .store(settings.always_on_top, Ordering::SeqCst);
+    if let Some(stage) = app.get_webview_window(STAGE) {
+        let _ = stage.set_always_on_top(settings.always_on_top);
+        // Only when it changed: a new size makes the renderer place her again.
+        if settings.size != old_size {
+            let _ = stage.emit("size", settings.size);
+        }
+    }
     engine.set_mode(engine::Mode {
-        life: life_simulation,
-        gravity,
+        life: settings.life_simulation,
+        gravity: settings.gravity,
     })
+}
+
+#[tauri::command]
+fn plans_get(engine: State<'_, engine::EngineHandle>) -> Result<plans::PlansView, String> {
+    engine.plans(plans::PlanOp::View)
+}
+
+#[tauri::command]
+fn plans_edit(
+    op: plans::PlanOp,
+    engine: State<'_, engine::EngineHandle>,
+) -> Result<plans::PlansView, String> {
+    engine.plans(op)
+}
+
+#[tauri::command]
+fn autostart_set(enabled: bool) -> Result<(), String> {
+    platform_win::autostart::set(enabled)
 }
 
 /// Forgets the stored key.
@@ -351,12 +415,14 @@ struct RendererOptions {
     floor_margin_px: f64,
     debug: bool,
     quality: Option<String>,
+    size: f64,
 }
 
 /// Start-up options for the renderer, taken from `COMPANION_DEBUG=1` and `COMPANION_QUALITY=low|medium|high`.
 #[tauri::command]
-fn renderer_options() -> RendererOptions {
+fn renderer_options(app: AppHandle) -> RendererOptions {
     RendererOptions {
+        size: saved_settings(&app).size(),
         floor_margin_px: FLOOR_MARGIN_PX,
         debug: std::env::var_os("COMPANION_DEBUG").is_some(),
         quality: std::env::var("COMPANION_QUALITY").ok(),
@@ -414,7 +480,7 @@ fn create_stage(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Er
         .decorations(false)
         .transparent(true)
         .shadow(false)
-        .always_on_top(true)
+        .always_on_top(app.state::<OnTop>().0.load(Ordering::SeqCst))
         .skip_taskbar(true)
         .resizable(false)
         .focusable(false)
@@ -468,10 +534,16 @@ fn open_companion(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         window.set_focus()?;
         return Ok(());
     }
+    build_companion(app, true)
+}
+
+/// Makes the chat window. `focused` is false when it opens by itself.
+fn build_companion(app: &AppHandle, focused: bool) -> Result<(), Box<dyn std::error::Error>> {
     // An ordinary window (frame, taskbar button, normal focus), unlike the Stage. Closing it only closes the
     // chat; she carries on living.
     WebviewWindowBuilder::new(app, COMPANION, WebviewUrl::App("companion.html".into()))
         .title("Chat")
+        .focused(focused)
         .inner_size(380.0, 520.0)
         .min_inner_size(300.0, 300.0)
         .resizable(true)
@@ -595,9 +667,10 @@ fn run_cursor_loop(window: WebviewWindow, shared: SharedState, alive: Arc<Atomic
             let hide = should_hide(platform_win::foreground_state());
             if hide != hidden {
                 hidden = hide;
+                window.state::<Fullscreen>().0.store(hide, Ordering::SeqCst);
                 apply_visibility(&window, &shared, hidden);
             }
-            if !hidden {
+            if !hidden && window.state::<OnTop>().0.load(Ordering::SeqCst) {
                 let _ = window.set_always_on_top(true);
             }
         }
@@ -702,6 +775,11 @@ fn main() {
             ai_settings_get,
             her_get,
             her_set,
+            autostart_set,
+            plans_get,
+            plans_edit,
+            clips::list_animations,
+            clips::read_animation,
             memory_get,
             memory_edit,
             memory_set_enabled,
@@ -715,6 +793,29 @@ fn main() {
             // The engine starts first and lives for the whole run, with or without a window.
             let engine = engine::spawn(handle.clone())?;
             app.manage(engine);
+            app.manage(Fullscreen(AtomicBool::new(false)));
+            // Something is due: bring up the chat, where "done" and "snooze" are, without taking the keyboard from
+            // what the user is doing, and never over a full-screen app.
+            let for_due = handle.clone();
+            handle.listen("plans-due", move |_| {
+                let app = for_due.clone();
+                // Not on this thread: the engine thread sent the event, and making a window waits for the main one.
+                std::thread::spawn(move || {
+                    if !app.state::<Fullscreen>().0.load(Ordering::SeqCst)
+                        && app.get_webview_window(COMPANION).is_none()
+                        && let Err(e) = build_companion(&app, false)
+                    {
+                        eprintln!("could not open the chat window: {e}");
+                    }
+                });
+            });
+            app.manage(OnTop(AtomicBool::new(saved_settings(handle).always_on_top)));
+            // Made at once, so there is somewhere to drop clips.
+            if let Some(dir) = clips::folder(handle)
+                && let Err(e) = std::fs::create_dir_all(&dir)
+            {
+                eprintln!("warning: cannot make {}: {e}", dir.display());
+            }
             open_stage(handle)?;
             if let Err(e) = add_tray(handle) {
                 eprintln!("warning: no tray icon, use Task Manager or COMPANION_AUTOQUIT_SECS to exit: {e}");

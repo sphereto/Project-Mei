@@ -1044,6 +1044,51 @@ impl Brain {
         Some(ChatTurn { reply, event })
     }
 
+    /// She tells the user something that will not wait (a reminder is due). If she is on her feet she turns to them
+    /// and waves; hiding, she comes out; held or sitting on a window, she says it where she is.
+    pub fn announce(&mut self, now_ms: u64, text: &str) -> Event {
+        self.advance_to(now_ms);
+        if let Directive::Hide {
+            side,
+            hidden_x,
+            peek_x,
+            peeking,
+            ..
+        } = self.current.directive
+        {
+            let from_x = if peeking { peek_x } else { hidden_x };
+            self.emerge(now_ms, side, from_x);
+        }
+        let duration_ms = (4000 + 60 * text.chars().count() as u64).min(10_000);
+        let free = matches!(
+            self.current.doing,
+            Doing::Activity(_) | Doing::Reacting | Doing::Placed
+        );
+        let mut event = if free && !self.is_asleep() {
+            let directive = Directive::React {
+                y: self.height(),
+                x: self.position_at(now_ms),
+                kind: "alert".into(),
+                start_ms: now_ms,
+                duration_ms,
+            };
+            self.set_current(Doing::Reacting, now_ms, now_ms + duration_ms, directive)
+        } else {
+            Event {
+                at_ms: now_ms,
+                activity: self.activity_id().to_string(),
+                directive: self.current.directive.clone(),
+                say: None,
+            }
+        };
+        self.last_said_ms = Some(now_ms);
+        event.say = Some(Say {
+            text: text.to_string(),
+            duration_ms,
+        });
+        event
+    }
+
     /// Runs to the nearer end of the floor and out of sight; arriving there she is hiding.
     fn flee(&mut self, now_ms: u64) -> Event {
         let x = self.position_at(now_ms);

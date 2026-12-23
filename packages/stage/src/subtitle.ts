@@ -6,7 +6,6 @@
 // this size, and replaceable later without touching the rest.
 
 import * as THREE from "three";
-import { PX_PER_METER } from "./stage";
 
 /** Breaks `text` into lines no wider than `maxWidth`, using `measure` for the width of a piece of text. */
 export function wrapText(text: string, maxWidth: number, measure: (s: string) => number): string[] {
@@ -103,7 +102,11 @@ export class SubtitleView {
   /** Where the box is now, eased toward where it should be. */
   private pos: { x: number; y: number } | null = null;
 
-  constructor(scene: THREE.Scene) {
+  /** `pxPerMeter` is the Stage's current scale; the bubble stays the same size on screen whatever it is. */
+  constructor(
+    scene: THREE.Scene,
+    private pxPerMeter: number,
+  ) {
     this.material = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.material);
     this.mesh.renderOrder = 1000;
@@ -128,12 +131,22 @@ export class SubtitleView {
       height: this.lines.length * LINE_HEIGHT + PAD * 2 + SHADOW * 2,
     };
     this.side = null; // chosen, and drawn, at the next update
-    this.mesh.scale.set(this.box.width / PX_PER_METER, this.box.height / PX_PER_METER, 1);
+    this.fit();
     this.mesh.userData.text = text;
     this.startedMs = nowMs;
     this.durationMs = durationMs;
     this.pos = null; // appear at the right place at once, then follow
     this.mesh.visible = true;
+  }
+
+  /** The Stage was rescaled (her size changed). */
+  rescale(pxPerMeter: number): void {
+    this.pxPerMeter = pxPerMeter;
+    this.fit();
+  }
+
+  private fit(): void {
+    this.mesh.scale.set(this.box.width / this.pxPerMeter, this.box.height / this.pxPerMeter, 1);
   }
 
   /** Draws the bubble for the side it is on: rounded, opaque (it never samples the desktop), with a tail to her. */
@@ -204,8 +217,8 @@ export class SubtitleView {
       this.pos = { x: this.pos.x + (target.x - this.pos.x) * k, y: this.pos.y + (target.y - this.pos.y) * k };
     }
     this.mesh.position.set(
-      (this.pos.x + this.box.width / 2) / PX_PER_METER,
-      (stage.height - this.pos.y - this.box.height / 2) / PX_PER_METER,
+      (this.pos.x + this.box.width / 2) / this.pxPerMeter,
+      (stage.height - this.pos.y - this.box.height / 2) / this.pxPerMeter,
       5,
     );
   }

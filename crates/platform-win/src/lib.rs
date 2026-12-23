@@ -5,6 +5,7 @@
 
 use overlay_core::ForegroundState;
 
+pub mod autostart;
 pub mod credential;
 pub mod protect;
 

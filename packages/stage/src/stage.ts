@@ -6,15 +6,21 @@ import { BlinkScheduler, Smoothed, breathing, gazeToward } from "./motion";
 import { BodyClock, edgeInsets, floorFor, walkPhase, type Floor, type Perch, type Pose } from "./locomotion";
 import { PatDetector } from "./pat";
 import { DoubleClick } from "./click";
+import { CLIP_SLOTS, ClipBlender, wantedClip } from "./clips";
+import { IdleDirector, IDLE_SECONDS, gesturePose, type IdleSlot } from "./idle";
 import { SubtitleView } from "./subtitle";
 import { NEUTRAL, emoteFor } from "./reactions";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
 /**
  * Screen pixels per meter. A 1.6 m character is 320 px tall. The scene itself is measured in meters (the camera does
- * the scaling), because spring-bone physics for hair and cloth assumes real-world units.
+ * the scaling), because spring-bone physics for hair and cloth assumes real-world units. Her size setting multiplies
+ * this number, so the model itself is never scaled.
  */
 export const PX_PER_METER = 200;
+/** The limits of her size setting (the native side enforces the same ones). */
+const MIN_SIZE = 0.6;
+const MAX_SIZE = 1.5;
 /** The floor she may walk on stops this many pixels from the right edge of the screen. */
 const RIGHT_MARGIN_PX = 170;
 /** ...and this many pixels from the left edge. */
@@ -58,6 +64,10 @@ export interface StageOptions {
   quality: Quality;
   /** Height of the floor line above the bottom of the screen, when the host dictates it. */
   floorMarginPx?: number;
+  /** How big to draw her, 1 being normal. */
+  size?: number;
+  /** Holds one idle gesture half way, so it can be looked at (a browser tab only). */
+  idlePreview?: string | null;
 }
 
 export class Stage {
@@ -95,7 +105,11 @@ export class Stage {
   private readonly slump = new Smoothed();
   private readonly pats = new PatDetector();
   private readonly clicks = new DoubleClick();
+  private readonly idle = new IdleDirector();
+  private readonly clipBlender = new ClipBlender();
 
+  private size = 1;
+  private pxPerMeter = PX_PER_METER;
   private character: Character | null = null;
   private width = 1;
   private height = 1;
@@ -142,7 +156,9 @@ export class Stage {
       window.setTimeout(resolve, 3000);
     });
     options.host.onCursor((p) => (this.cursor = p));
-    this.subtitles = new SubtitleView(this.scene);
+    this.setScale(options.size ?? 1);
+    this.subtitles = new SubtitleView(this.scene, this.pxPerMeter);
+    options.host.onSize((size) => this.setSize(size));
     options.host.onEngineEvent((event) => {
       this.body.apply(event);
       if (event.say) {
@@ -164,6 +180,19 @@ export class Stage {
     this.resize();
   }
 
+  private setScale(size: number): void {
+    this.size = Number.isFinite(size) ? Math.min(Math.max(size, MIN_SIZE), MAX_SIZE) : 1;
+    this.pxPerMeter = PX_PER_METER * this.size;
+  }
+
+  /** The user changed her size: the screen is now more or fewer meters wide, so everything is placed again. */
+  private setSize(size: number): void {
+    this.setScale(size);
+    this.subtitles.rescale(this.pxPerMeter);
+    this.lastShapes = null; // publish the new clickable area even if the change is small
+    this.resize();
+  }
+
   setCharacter(character: Character): void {
     if (this.character) {
       this.scene.remove(this.character.root);
@@ -176,7 +205,12 @@ export class Stage {
 
   /** The floor this window offers her, in CSS pixels. */
   get floor(): Floor {
-    const { hideInset, peekInset } = edgeInsets(LEFT_MARGIN_PX, HALF_BODY_PX, SLIVER_PX, PEEK_PX);
+    const { hideInset, peekInset } = edgeInsets(
+      LEFT_MARGIN_PX,
+      HALF_BODY_PX * this.size,
+      SLIVER_PX * this.size,
+      PEEK_PX * this.size,
+    );
     return floorFor(this.width, LEFT_MARGIN_PX, RIGHT_MARGIN_PX, hideInset, peekInset);
   }
 
@@ -203,7 +237,7 @@ export class Stage {
     if (!character) return;
     const pose = this.body.pose(performance.now());
     const x = pose?.x ?? this.floor.maxX;
-    character.root.position.set(x / PX_PER_METER, this.floorMargin / PX_PER_METER, 0);
+    character.root.position.set(x / this.pxPerMeter, this.floorMargin / this.pxPerMeter, 0);
     this.lastX = x;
     character.root.updateMatrixWorld(true);
     // Hair and cloth remember where they were; after a jump they must start from the new place.
@@ -221,7 +255,7 @@ export class Stage {
     let x = pose.x;
     if (hidden) {
       // Start the slide from wherever she is now, so hiding and peeking move rather than jump.
-      if (!this.wasHidden) this.slideX.value = (this.character?.root.position.x ?? 0) * PX_PER_METER;
+      if (!this.wasHidden) this.slideX.value = (this.character?.root.position.x ?? 0) * this.pxPerMeter;
       x = this.slideX.step(pose.x, dt, 7);
     } else {
       this.slideX.value = x;
@@ -247,7 +281,7 @@ export class Stage {
 
   /** The highest her feet can be with her head still on screen. */
   private maxHeight(): number {
-    return Math.max(0, this.height - this.floorMargin - TARGET_HEIGHT_M * PX_PER_METER - 4);
+    return Math.max(0, this.height - this.floorMargin - TARGET_HEIGHT_M * this.pxPerMeter - 4);
   }
 
   /** While she hides, tells the engine when the pointer comes near her edge (and when it goes away again). */
@@ -268,7 +302,7 @@ export class Stage {
       const edgeDistance = pose.direction > 0 ? cursor.x : this.width - cursor.x;
       // The band of the screen she occupies, which is higher up when she hides above the floor.
       const feet = this.height - this.floorMargin - pose.y;
-      const bodyTop = feet - TARGET_HEIGHT_M * PX_PER_METER - 80;
+      const bodyTop = feet - TARGET_HEIGHT_M * this.pxPerMeter - 80;
       const inBand = cursor.y >= bodyTop && (pose.y <= 0 || cursor.y <= feet + 80);
       const limit = this.reportedNear ? NEAR_EDGE_LEAVE_PX : NEAR_EDGE_ENTER_PX;
       near = inBand && edgeDistance < limit;
@@ -298,7 +332,7 @@ export class Stage {
       if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_THRESHOLD_PX) return;
       drag.active = true;
       this.clicks.reset();
-      const x = (this.character?.root.position.x ?? 0) * PX_PER_METER;
+      const x = (this.character?.root.position.x ?? 0) * this.pxPerMeter;
       this.options.host.bodyEvent({ type: "grab", x });
     }
     const feetX = e.clientX - drag.offsetX;
@@ -339,8 +373,8 @@ export class Stage {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.width, this.height, false);
     this.camera.left = 0;
-    this.camera.right = this.width / PX_PER_METER;
-    this.camera.top = this.height / PX_PER_METER;
+    this.camera.right = this.width / this.pxPerMeter;
+    this.camera.top = this.height / this.pxPerMeter;
     this.camera.bottom = 0;
     this.camera.updateProjectionMatrix();
     if (this.width > LEFT_MARGIN_PX + RIGHT_MARGIN_PX + 100) this.markWindowSized();
@@ -401,12 +435,12 @@ export class Stage {
     const slump = this.slump.step(settled === "sleep" ? 1 : 0, dt, 3);
     const emote = !this.drag?.active && pose?.react ? emoteFor(pose.react.kind, pose.react.elapsedMs, pose.react.durationMs) : NEUTRAL;
     if (placed) {
-      const meters = placed.x / PX_PER_METER;
-      if (this.lastX !== null) this.walkDistanceM += Math.abs(placed.x - this.lastX) / PX_PER_METER;
+      const meters = placed.x / this.pxPerMeter;
+      if (this.lastX !== null) this.walkDistanceM += Math.abs(placed.x - this.lastX) / this.pxPerMeter;
       this.lastX = placed.x;
       character.root.position.x = meters;
       character.root.position.y =
-        (this.floorMargin + placed.y) / PX_PER_METER - character.seatOffsetM * Math.max(sit, floorSit) + emote.bob;
+        (this.floorMargin + placed.y) / this.pxPerMeter - character.seatOffsetM * Math.max(sit, floorSit) + emote.bob;
       walking = placed.walking;
       direction = placed.direction;
       dangling = placed.held;
@@ -421,13 +455,45 @@ export class Stage {
     const head = this.toScreen(headWorld);
     const distance = this.cursor ? Math.hypot(this.cursor.x - head.x, this.cursor.y - head.y) : Infinity;
 
-    this.tier = this.governor.update(now, { hidden: !this.visible, engaged: distance < NEAR_PX });
-    const fps = PRESETS[this.options.quality].fps[this.tier];
+    const near = distance < NEAR_PX;
+    this.tier = this.governor.update(now, { hidden: !this.visible, engaged: near });
+    const rates = PRESETS[this.options.quality].fps;
+    let fps = rates[this.tier];
     if (fps === 0) return; // suspended: stop drawing; the visibility event restarts the loop
+
+    // Small movements of her own, only while she is on her feet and nothing else wants her body.
+    const free =
+      this.placed && !this.drag && pose?.mode === "free" && !walking && !settled && !pose.react && this.subtitles.text === null;
+    for (const slot of CLIP_SLOTS) {
+      if (slot in IDLE_SECONDS) this.idle.setClipSeconds(slot as IdleSlot, character.clipSeconds(slot));
+    }
+    let idle = this.idle.update(dt, { free, engaged: near });
+    const gesture = free ? this.idle.gesture : null;
+    const clips = this.clipBlender.update(
+      dt,
+      wantedClip(
+        {
+          held: dangling,
+          perched: placed?.perched ?? false,
+          otherPose: walking || !!settled || pose?.mode === "hidden" || !this.placed,
+          react: pose?.react ?? null,
+          gesture,
+        },
+        (slot) => character.clipSeconds(slot) !== null,
+      ),
+    );
+    const preview = this.options.idlePreview;
+    if (preview && `idle.${preview}` in IDLE_SECONDS) {
+      const slot = `idle.${preview}` as IdleSlot;
+      // Looking around passes through the middle half way, so it is shown while turned.
+      idle = gesturePose(slot, slot === "idle.look_around" ? 1.3 : IDLE_SECONDS[slot] / 2, 1);
+    }
+    // A gesture at a sleepy frame rate would look like a slide show.
+    if (this.idle.current || clips.length > 0) fps = Math.max(fps, rates.IDLE);
 
     // Patting: the pointer rubbing over her head. Only while she is on her feet or sitting, and nobody holds her.
     const pattable = this.placed && !this.drag && (pose?.mode === "free" || pose?.mode === "perched");
-    if (this.pats.update(now, this.cursor, distance < PAT_RADIUS_PX, pattable)) {
+    if (this.pats.update(now, this.cursor, distance < PAT_RADIUS_PX * this.size, pattable)) {
       this.options.host.bodyEvent({ type: "pat" });
     }
 
@@ -437,16 +503,19 @@ export class Stage {
     // The body has turned; the head only needs to cover what is left of the way to the pointer.
     target.yaw = THREE.MathUtils.clamp(target.yaw - yaw, -1.2, 1.2);
     this.lookTarget.set(
-      (this.cursor?.x ?? head.x) / PX_PER_METER,
-      (this.height - (this.cursor?.y ?? head.y)) / PX_PER_METER,
+      (this.cursor?.x ?? head.x) / this.pxPerMeter,
+      (this.height - (this.cursor?.y ?? head.y)) / this.pxPerMeter,
       headWorld.z + 2.5, // 2.5 m in front of her, so her eyes converge gently
     );
     character.update({
       dt,
       time,
       // Asleep she stops following the pointer, and her eyes are shut.
-      gaze: { yaw: this.yaw.step(target.yaw, dt, 9) * (1 - slump), pitch: this.pitch.step(target.pitch, dt, 9) * (1 - slump) },
-      blink: Math.max(this.blink.update(dt), slump),
+      gaze: {
+        yaw: this.yaw.step(target.yaw, dt, 9) * (1 - slump) * (1 - idle.attention),
+        pitch: this.pitch.step(target.pitch, dt, 9) * (1 - slump) * (1 - idle.attention),
+      },
+      blink: Math.max(this.blink.update(dt), slump, idle.eyesClosed),
       breath: breathing(time),
       lookTarget: this.lookTarget,
       // Held, she dangles: the legs sway slowly instead of walking.
@@ -455,6 +524,8 @@ export class Stage {
       floorSit,
       slump,
       emote,
+      idle,
+      clips,
     });
 
     this.renderer.render(this.scene, this.camera);
@@ -475,7 +546,7 @@ export class Stage {
     const segments = character.segments().map((s) => ({
       a: this.toScreen(s.a),
       b: this.toScreen(s.b),
-      r: s.radius * PX_PER_METER,
+      r: s.radius * this.pxPerMeter,
     }));
     this.shapes = capsulesFromSegments(segments);
     if (shapesChanged(this.lastShapes, this.shapes)) {

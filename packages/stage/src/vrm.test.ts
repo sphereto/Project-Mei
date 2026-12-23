@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { VrmCharacter } from "./vrm";
+import { STILL } from "./idle";
+import { sampleVrma } from "./vrma-fixture";
 import { NEUTRAL, type Emote } from "./reactions";
 
 /** The new inputs, switched off: on her feet, awake, no reaction. */
-const CALM = { floorSit: 0, slump: 0, emote: NEUTRAL };
+const CALM = { floorSit: 0, slump: 0, emote: NEUTRAL, idle: STILL, clips: [] };
 
 // test-fixtures/test-model.vrm is a tiny original VRM 1.0 file written by make_test_vrm.py.
 function loadFixture(): ArrayBuffer {
@@ -191,7 +193,7 @@ describe("VrmCharacter resting and reacting", () => {
       set.set(name, value);
       original(name, value);
     };
-    character.update(input({ emote: { expression: "happy", weight: 0.8, headYaw: 0, headPitch: 0, bob: 0 } }));
+    character.update(input({ emote: { expression: "happy", weight: 0.8, headYaw: 0, headPitch: 0, bob: 0, wave: 0, swing: 0 } }));
     expect(set.get("happy")).toBeCloseTo(0.8, 5);
     expect(set.get("angry")).toBe(0);
     expect(set.get("surprised")).toBe(0);
@@ -201,7 +203,7 @@ describe("VrmCharacter resting and reacting", () => {
 
   it("turns her head with the reaction", async () => {
     const character = await VrmCharacter.fromBuffer(loadFixture());
-    character.update(input({ emote: { expression: "angry", weight: 1, headYaw: 0.3, headPitch: 0, bob: 0 } }));
+    character.update(input({ emote: { expression: "angry", weight: 1, headYaw: 0.3, headPitch: 0, bob: 0, wave: 0, swing: 0 } }));
     expect(bone(character, "head").rotation.y).toBeGreaterThan(0.1);
   });
 });
@@ -248,5 +250,55 @@ describe("the model she ships with (VRM 0.x)", () => {
     expect(manager.getValue("Surprised")).toBeCloseTo(0.7, 5);
     quiet.mockRestore();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("VrmCharacter clips", () => {
+  const still = (character: VrmCharacter, weight: number) =>
+    character.update({
+      dt: 1 / 60,
+      time: 0,
+      gaze: { yaw: 0, pitch: 0 },
+      blink: 0,
+      breath: 0,
+      lookTarget: new THREE.Vector3(0, 1, 3),
+      walk: { blend: 0, phase: 0 },
+      sit: 0,
+      ...CALM,
+      clips: weight > 0 ? [{ slot: "idle.stand", time: 0.5, weight }] : [],
+    });
+  const shipped = () => {
+    vi.stubGlobal("self", globalThis); // the texture loader looks for it
+    const file = readFileSync(new URL("../../../characters/default-maid/model.vrm", import.meta.url));
+    return file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
+  };
+  const handHeight = (character: VrmCharacter) => {
+    character.root.updateMatrixWorld(true);
+    // The end of the left arm chain in the hit-map segments is the highest or lowest thing on her left side.
+    const left = character.segments().flatMap((s) => [s.a, s.b]).filter((p) => p.x > 0.15);
+    return Math.max(...left.map((p) => p.y));
+  };
+
+  for (const [what, load] of [
+    ["a 1.0 model", loadFixture],
+    ["the built-in 0.x model", shipped],
+  ] as const) {
+    it(`lays a clip over ${what}, and lets go of it`, async () => {
+      const character = await VrmCharacter.fromBuffer(load());
+      expect(character.clipSeconds("idle.stand")).toBeNull();
+      await character.addClip("idle.stand", sampleVrma());
+      expect(character.clipSeconds("idle.stand")).toBeCloseTo(1);
+      still(character, 0);
+      const down = handHeight(character);
+      still(character, 1);
+      expect(handHeight(character)).toBeGreaterThan(down + 0.3);
+      still(character, 0);
+      expect(handHeight(character)).toBeCloseTo(down, 2);
+    }, 30_000);
+  }
+
+  it("refuses a file that is not a clip", async () => {
+    const character = await VrmCharacter.fromBuffer(loadFixture());
+    await expect(character.addClip("idle.stand", loadFixture())).rejects.toThrow();
   });
 });

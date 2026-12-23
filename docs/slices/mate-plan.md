@@ -13,9 +13,11 @@ This replaces the remaining slices (6 to 11) in `overview.md`. The same definiti
 
 Done when: a full day on the desktop, she never moves unless moved, and does not get in the way.
 
-**Built so far:** M1a (the two switches, staying put, remembering the spot; see `m1a-she-stays-put.md`) and M1b
-(double-click her to chat, speech bubbles; see `m1b-click-and-bubbles.md`).
-**Still to do:** size, always on top and start with Windows; livelier idle movement; animation clips.
+**Built so far:** M1a (the two switches, staying put, remembering the spot; see `m1a-she-stays-put.md`), M1b
+(double-click her to chat, speech bubbles; see `m1b-click-and-bubbles.md`), M1c (size, always on top, start with
+Windows; see `m1c-her-settings.md`), M1d (idle movement made in code; see `m1d-idle-movement.md`) and M1e (animation
+clips by slot; see `m1e-animation-clips.md`).
+**Left for M1:** a try on Windows, and the clips themselves.
 
 ## M2. Daily assistant
 - Timers, alarms, reminders (once and repeating) and a to-do list. All work without AI.
@@ -24,6 +26,9 @@ Done when: a full day on the desktop, she never moves unless moved, and does not
 - Saved encrypted, like her memory.
 
 Done when: a reminder set yesterday reaches you today after a restart.
+
+**Built so far:** everything above except AI-created reminders (plain wordings are understood without AI instead); see
+`m2-reminders.md`. **Left:** a try on Windows.
 
 ## M3. Voice
 - First speaking: Windows or cloud voice (ADR-0020), lip-sync, mute.
@@ -40,8 +45,8 @@ Humanoid VRMA, in place (no root motion), one file per name. Any can be missing.
 | Stage | Slots |
 |---|---|
 | M1 first | `idle.stand` (loop), `idle.look_around`, `reaction.pat`, `reaction.poke`, `sit.edge` (loop), `held.dangle` (loop) |
-| M1 later | two more `idle.stand` variants, `fall.land`, `peek.edge`, `reaction.shy`, `gesture.talk`, `greet` |
-| M2 | `notify.wave` |
+| M1 later | `idle.shift_weight`, `idle.stretch`, `idle.tilt_head`, two more `idle.stand` variants, `fall.land`, `peek.edge`, `reaction.shy`, `gesture.talk`, `greet` |
+| M2 | `reaction.alert` (the wave) |
 | M3 | `listen.attentive` (loop) |
 
 Details for authoring are in `../guides/animation-authoring.md`.
