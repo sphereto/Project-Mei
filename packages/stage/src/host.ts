@@ -53,6 +53,8 @@ export interface Host {
   bodyEvent(event: BodyEvent): void;
   /** Called when the user changes her size in the settings. */
   onSize(callback: (size: number) => void): void;
+  /** She started or stopped speaking: the mouth timeline. */
+  onMouth(callback: (frameMs: number, levels: number[]) => void): void;
   /** Opens the chat window (she was double-clicked). */
   openChat(): void;
 }
@@ -125,6 +127,11 @@ async function createTauriHost(): Promise<Host> {
     bodyEvent(event) {
       void invoke("engine_body_event", { event });
     },
+    onMouth(callback) {
+      void listen<{ frameMs: number; levels: number[] }>("mouth", (event) =>
+        callback(event.payload.frameMs, event.payload.levels),
+      );
+    },
     onSize(callback) {
       void listen<number>("size", (event) => callback(event.payload));
     },
@@ -158,6 +165,7 @@ function createBrowserHost(): Host {
       document.addEventListener("visibilitychange", () => callback(!document.hidden));
     },
     onSize() {},
+    onMouth() {},
     openChat() {
       console.log("open chat");
     },

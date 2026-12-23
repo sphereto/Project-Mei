@@ -20,6 +20,7 @@ Current crates:
 | `overlay-core` | Pure logic for the Stage window: hit-map shapes, click-through state machine, cursor sampling rate (Slice 1) |
 | `platform-win` | Win32 adapters behind safe functions (cursor, full-screen check, window list, the secret store for the API key, data protection for the memory key); the only crate allowed `unsafe` (Slices 1, 3c, 4e) |
 | `planner` | Reminders, timers, the to-do list and the plain phrases that create them (mate plan M2); no AI needed |
+| `voice` | Mouth timeline from spoken audio, for lip-sync (mate plan M3); no OS calls |
 | `engine-core` | Placeholder that proved CI in Slice 0. Delete once a second real crate has shipped |
 
 Try it:

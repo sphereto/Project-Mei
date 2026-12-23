@@ -705,6 +705,13 @@ struct Said {
 /// Sends an event to the Stage, and her words (if any) to the chat window.
 fn announce(app: &AppHandle, event: Event) -> Result<(), tauri::Error> {
     if let Some(say) = &event.say {
+        // Not over a full-screen app (a game, a presentation).
+        let fullscreen = app
+            .try_state::<crate::Fullscreen>()
+            .is_some_and(|f| f.0.load(Ordering::SeqCst));
+        if !fullscreen && let Some(voice) = app.try_state::<crate::voice::Voice>() {
+            voice.say(&say.text);
+        }
         let _ = app.emit(
             "said",
             Said {

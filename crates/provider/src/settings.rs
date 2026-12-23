@@ -34,6 +34,8 @@ pub struct Settings {
     pub size: f64,
     /// Whether she stays in front of other windows.
     pub always_on_top: bool,
+    /// Her voice is off; her words still show.
+    pub voice_muted: bool,
 }
 
 /// The smallest and largest she can be drawn.
@@ -54,6 +56,7 @@ impl Default for Settings {
             life_simulation: false,
             size: 1.0,
             always_on_top: true,
+            voice_muted: false,
         }
     }
 }
@@ -115,6 +118,7 @@ impl Settings {
         self.life_simulation = stored.life_simulation;
         self.size = stored.size;
         self.always_on_top = stored.always_on_top;
+        self.voice_muted = stored.voice_muted;
     }
 
     /// Checks the whole combination as if it were being started, returning the reason it would not work.

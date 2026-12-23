@@ -17,6 +17,7 @@ mod clips;
 mod engine;
 mod perception;
 mod plans;
+mod voice;
 
 use brain::{BodyView, Floor};
 use overlay_core::{ClickThrough, HitMap, Shape, sample_interval_ms, should_hide};
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::ipc::Response;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
     AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, RunEvent, State,
@@ -248,6 +249,7 @@ struct HerView {
     life_simulation: bool,
     size: f64,
     always_on_top: bool,
+    voice_muted: bool,
     /// `None` where "start with Windows" does not exist.
     start_with_windows: Option<bool>,
     can_save: bool,
@@ -264,6 +266,7 @@ struct HerChoices {
     life_simulation: bool,
     size: f64,
     always_on_top: bool,
+    voice_muted: bool,
 }
 
 /// A full-screen app is in front.
@@ -271,6 +274,17 @@ struct Fullscreen(AtomicBool);
 
 /// Whether the Stage stays in front. Shared with the cursor thread, which re-asserts it.
 struct OnTop(AtomicBool);
+
+/// The tray's "Mute voice" tick, kept so the settings panel can update it.
+struct MuteItem(CheckMenuItem<tauri::Wry>);
+
+/// Applies the choice to the voice and the tray tick. Saving it is the caller's job.
+fn apply_mute(app: &AppHandle, muted: bool) {
+    app.state::<voice::Voice>().set_muted(muted);
+    if let Some(item) = app.try_state::<MuteItem>() {
+        let _ = item.0.set_checked(muted);
+    }
+}
 
 fn saved_settings(app: &AppHandle) -> provider::settings::Settings {
     app.state::<engine::SettingsFile>()
@@ -288,6 +302,7 @@ fn her_get(app: AppHandle) -> HerView {
         life_simulation: settings.life_simulation,
         size: settings.size(),
         always_on_top: settings.always_on_top,
+        voice_muted: settings.voice_muted,
         start_with_windows: platform_win::autostart::is_enabled(),
         can_save: app.state::<engine::SettingsFile>().0.is_some(),
         clips_folder: clips::folder(&app).map(|dir| dir.display().to_string()),
@@ -310,11 +325,13 @@ fn her_set(
     settings.size = choices.size;
     settings.size = settings.size();
     settings.always_on_top = choices.always_on_top;
+    settings.voice_muted = choices.voice_muted;
     if let Some(path) = file.0.as_deref() {
         settings
             .save(path)
             .map_err(|e| format!("could not save: {e}"))?;
     }
+    apply_mute(&app, settings.voice_muted);
     app.state::<OnTop>()
         .0
         .store(settings.always_on_top, Ordering::SeqCst);
@@ -578,7 +595,10 @@ fn add_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let chat = MenuItem::with_id(app, "chat", "Chat\u{2026}", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Hide Stage", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&chat, &toggle, &quit])?;
+    let muted = saved_settings(app).voice_muted;
+    let mute = CheckMenuItem::with_id(app, "mute", "Mute voice", true, muted, None::<&str>)?;
+    app.manage(MuteItem(mute.clone()));
+    let menu = Menu::with_items(app, &[&chat, &toggle, &mute, &quit])?;
     let toggle_item = toggle.clone();
     let mut builder = TrayIconBuilder::new()
         .tooltip("Desktop Companion")
@@ -589,6 +609,18 @@ fn add_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 if let Err(e) = open_companion(app) {
                     eprintln!("could not open the chat window: {e}");
                 }
+            }
+            "mute" => {
+                let mut settings = saved_settings(app);
+                settings.voice_muted = !settings.voice_muted;
+                if let Some(path) = app.state::<engine::SettingsFile>().0.as_deref()
+                    && let Err(e) = settings.save(path)
+                {
+                    eprintln!("could not save the mute choice: {e}");
+                }
+                apply_mute(app, settings.voice_muted);
+                // An open settings panel reads the choices again.
+                let _ = app.emit("her-changed", ());
             }
             "toggle" => {
                 if toggle_stage(app) {
@@ -790,10 +822,15 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle();
+            // The voice exists before the engine, which speaks through it. It stays muted until the engine has set
+            // up the settings file and the saved choice can be read below.
+            app.manage(voice::spawn(handle.clone(), true));
             // The engine starts first and lives for the whole run, with or without a window.
             let engine = engine::spawn(handle.clone())?;
             app.manage(engine);
             app.manage(Fullscreen(AtomicBool::new(false)));
+            app.state::<voice::Voice>()
+                .set_muted(saved_settings(handle).voice_muted);
             // Something is due: bring up the chat, where "done" and "snooze" are, without taking the keyboard from
             // what the user is doing, and never over a full-screen app.
             let for_due = handle.clone();

@@ -10,6 +10,7 @@ import { CLIP_SLOTS, ClipBlender, wantedClip } from "./clips";
 import { IdleDirector, IDLE_SECONDS, gesturePose, type IdleSlot } from "./idle";
 import { SubtitleView } from "./subtitle";
 import { NEUTRAL, emoteFor } from "./reactions";
+import { Mouth } from "./mouth";
 import { PRESETS, TierGovernor, type Quality, type Tier } from "./presets";
 
 /**
@@ -76,6 +77,7 @@ export class Stage {
   private readonly camera = new THREE.OrthographicCamera(0, 1, 1, 0, -20, 20);
   private readonly governor = new TierGovernor(performance.now());
   private readonly blink = new BlinkScheduler();
+  private readonly mouth = new Mouth();
   private readonly yaw = new Smoothed();
   private readonly pitch = new Smoothed();
   private readonly lookTarget = new THREE.Vector3();
@@ -159,6 +161,7 @@ export class Stage {
     this.setScale(options.size ?? 1);
     this.subtitles = new SubtitleView(this.scene, this.pxPerMeter);
     options.host.onSize((size) => this.setSize(size));
+    options.host.onMouth((frameMs, levels) => this.mouth.start(frameMs, levels, performance.now()));
     options.host.onEngineEvent((event) => {
       this.body.apply(event);
       if (event.say) {
@@ -456,7 +459,7 @@ export class Stage {
     const distance = this.cursor ? Math.hypot(this.cursor.x - head.x, this.cursor.y - head.y) : Infinity;
 
     const near = distance < NEAR_PX;
-    this.tier = this.governor.update(now, { hidden: !this.visible, engaged: near });
+    this.tier = this.governor.update(now, { hidden: !this.visible, engaged: near || this.mouth.speaking(now) });
     const rates = PRESETS[this.options.quality].fps;
     let fps = rates[this.tier];
     if (fps === 0) return; // suspended: stop drawing; the visibility event restarts the loop
@@ -515,6 +518,7 @@ export class Stage {
         yaw: this.yaw.step(target.yaw, dt, 9) * (1 - slump) * (1 - idle.attention),
         pitch: this.pitch.step(target.pitch, dt, 9) * (1 - slump) * (1 - idle.attention),
       },
+      mouth: this.mouth.open(now),
       blink: Math.max(this.blink.update(dt), slump, idle.eyesClosed),
       breath: breathing(time),
       lookTarget: this.lookTarget,

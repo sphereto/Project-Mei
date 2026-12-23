@@ -8,6 +8,7 @@ use overlay_core::ForegroundState;
 pub mod autostart;
 pub mod credential;
 pub mod protect;
+pub mod speech;
 
 #[cfg(windows)]
 mod windows_list;

@@ -23,6 +23,7 @@ provider = { path = "../../../crates/provider" }
 memory = { path = "../../../crates/memory" }
 planner = { path = "../../../crates/planner" }
 egress = { path = "../../../crates/egress" }
+voice = { path = "../../../crates/voice" }
 
 [lints.rust]
 unsafe_code = "deny"

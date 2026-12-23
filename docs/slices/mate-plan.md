@@ -34,6 +34,9 @@ Done when: a reminder set yesterday reaches you today after a restart.
 - First speaking: Windows or cloud voice (ADR-0020), lip-sync, mute.
 - Then push-to-talk. Wake word only after that, with a visible indicator.
 
+**Built so far:** speaking with the Windows voice, lip-sync and mute; see `m3a-voice.md`. **Left:** push-to-talk, wake word,
+and a try on Windows.
+
 ## M4. Help on your PC
 - Permission prompts and a log first (ADR-0015).
 - Open apps and websites; summarize copied text or a file dropped on her, only when you ask.

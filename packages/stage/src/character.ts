@@ -13,6 +13,8 @@ export interface CharacterInput {
   gaze: { yaw: number; pitch: number };
   /** 0 open to 1 closed. */
   blink: number;
+  /** 0 (shut) to 1, while she speaks. */
+  mouth: number;
   /** 0 to 1 breathing wave. */
   breath: number;
   /** World-space point to look at, for models with their own eye tracking. */

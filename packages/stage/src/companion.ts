@@ -498,6 +498,7 @@ async function setUpHer(): Promise<void> {
   const size = $<HTMLInputElement>("size");
   const onTop = $<HTMLInputElement>("ontop");
   const autostart = $<HTMLInputElement>("autostart");
+  const mute = $<HTMLInputElement>("mute");
   const message = $<HTMLElement>("hermsg");
   const fail = (error: unknown): void => {
     message.textContent = String(error);
@@ -512,6 +513,7 @@ async function setUpHer(): Promise<void> {
     size.value = String(Math.round(view.size * 100));
     showSize();
     onTop.checked = view.alwaysOnTop;
+    mute.checked = view.voiceMuted;
     autostart.checked = view.startWithWindows === true;
     autostart.disabled = view.startWithWindows === null;
     $<HTMLElement>("autonote").hidden = view.startWithWindows !== null;
@@ -527,10 +529,11 @@ async function setUpHer(): Promise<void> {
       lifeSimulation: life.checked,
       size: Number(size.value) / 100,
       alwaysOnTop: onTop.checked,
+      voiceMuted: mute.checked,
     };
     invoke("her_set", { choices }).catch(fail);
   };
-  for (const box of [gravity, life, onTop, size]) box.addEventListener("change", apply);
+  for (const box of [gravity, life, onTop, mute, size]) box.addEventListener("change", apply);
   size.addEventListener("input", showSize); // the number follows the slider; she resizes when it is let go
   autostart.addEventListener("change", () => {
     message.textContent = "";
@@ -541,6 +544,9 @@ async function setUpHer(): Promise<void> {
   });
   // The entry can be changed outside the app, so read it again each time the panel is opened.
   gear.addEventListener("click", () => void load().catch(fail));
+  // The tray menu can mute her while this is open.
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen("her-changed", () => void load().catch(fail));
   await load();
 }
 
@@ -549,6 +555,7 @@ interface HerView {
   lifeSimulation: boolean;
   size: number;
   alwaysOnTop: boolean;
+  voiceMuted: boolean;
   startWithWindows: boolean | null;
   canSave: boolean;
   clipsFolder: string | null;

@@ -253,6 +253,7 @@ export class VrmCharacter implements Character {
     this.lookAtTarget.position.copy(input.lookTarget);
     this.root.worldToLocal(this.lookAtTarget.position);
     expressionManager?.setValue("blink", input.blink);
+    expressionManager?.setValue("aa", input.mouth);
     for (const name of EXPRESSIONS) {
       // VRM 0.x has no standard "surprised" face; models that have one carry it as a custom "Surprised".
       const custom = name.charAt(0).toUpperCase() + name.slice(1);
