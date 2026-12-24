@@ -36,6 +36,8 @@ pub struct Settings {
     pub always_on_top: bool,
     /// Her voice is off; her words still show.
     pub voice_muted: bool,
+    /// For weather. Empty means nothing is ever asked about.
+    pub weather_city: String,
 }
 
 /// The smallest and largest she can be drawn.
@@ -57,6 +59,7 @@ impl Default for Settings {
             size: 1.0,
             always_on_top: true,
             voice_muted: false,
+            weather_city: String::new(),
         }
     }
 }
@@ -119,6 +122,7 @@ impl Settings {
         self.size = stored.size;
         self.always_on_top = stored.always_on_top;
         self.voice_muted = stored.voice_muted;
+        self.weather_city = stored.weather_city.clone();
     }
 
     /// Checks the whole combination as if it were being started, returning the reason it would not work.

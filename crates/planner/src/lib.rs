@@ -6,6 +6,7 @@
 
 pub mod phrase;
 pub mod quick;
+pub mod weather;
 mod when;
 
 pub use when::{Repeat, clock_text, when_text};

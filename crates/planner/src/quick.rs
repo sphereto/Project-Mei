@@ -13,6 +13,41 @@ pub enum Quick {
     Say(String),
     /// Open an app by name. `sure` is false for "start …", which is often not about an app.
     Open { name: String, sure: bool },
+    /// Search the web in the browser.
+    Search(String),
+    /// The weather, in the saved city unless one was named.
+    Weather {
+        tomorrow: bool,
+        place: Option<String>,
+    },
+}
+
+fn weather(s: &str) -> Option<Quick> {
+    let rest = [
+        "what's the weather",
+        "what is the weather",
+        "how's the weather",
+        "will it rain",
+        "is it going to rain",
+        "weather",
+    ]
+    .iter()
+    .find_map(|lead| s.strip_prefix(lead))?;
+    if !rest.is_empty() && !rest.starts_with(' ') {
+        return None;
+    }
+    let mut rest = format!(" {} ", rest.trim());
+    let tomorrow = rest.contains(" tomorrow ");
+    for filler in [" tomorrow ", " today ", " like "] {
+        rest = rest.replace(filler, " ");
+    }
+    let rest = rest.trim();
+    let place = match rest.strip_prefix("in ") {
+        Some(place) => Some(place.to_string()),
+        None if rest.is_empty() => None,
+        None => return None,
+    };
+    Some(Quick::Weather { tomorrow, place })
 }
 
 /// Lower case, without the politeness around a command and the punctuation speech recognition adds.
@@ -45,6 +80,19 @@ pub fn parse(text: &str, now_ms: u64, zone: &TimeZone) -> Option<Quick> {
             return Some(Quick::Say(format!("It's {today}.")));
         }
         _ => {}
+    }
+    if let Some(found) = weather(&s) {
+        return Some(found);
+    }
+    let search = [
+        "search the web for ",
+        "search google for ",
+        "search for ",
+        "google ",
+        "look up ",
+    ];
+    if let Some(query) = search.iter().find_map(|lead| s.strip_prefix(lead)) {
+        return Some(Quick::Search(query.to_string()));
     }
     for (verb, sure) in [("open ", true), ("launch ", true), ("start ", false)] {
         if let Some(name) = s.strip_prefix(verb) {
@@ -188,7 +236,7 @@ mod tests {
     fn say(text: &str) -> Option<String> {
         match parse(text, 0, &TimeZone::UTC)? {
             Quick::Say(line) => Some(line),
-            Quick::Open { .. } => None,
+            _ => None,
         }
     }
 
@@ -226,6 +274,25 @@ mod tests {
         ] {
             assert_eq!(parse(text, 0, &TimeZone::UTC), None, "{text}");
         }
+    }
+
+    #[test]
+    fn weather_and_search() {
+        let ask = |text| parse(text, 0, &TimeZone::UTC);
+        let weather = |tomorrow, place: Option<&str>| {
+            Some(Quick::Weather {
+                tomorrow,
+                place: place.map(String::from),
+            })
+        };
+        assert_eq!(ask("What's the weather like today?"), weather(false, None));
+        assert_eq!(ask("will it rain tomorrow"), weather(true, None));
+        assert_eq!(ask("weather in Cebu tomorrow"), weather(true, Some("cebu")));
+        assert_eq!(ask("weather is nice"), None);
+        assert_eq!(
+            ask("Search the web for cat videos."),
+            Some(Quick::Search("cat videos".into()))
+        );
     }
 
     #[test]

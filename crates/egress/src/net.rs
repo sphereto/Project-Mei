@@ -31,6 +31,37 @@ impl Default for UreqTransport {
 }
 
 impl Transport for UreqTransport {
+    fn get(
+        &mut self,
+        url: &str,
+        timeout: Duration,
+        max_response_bytes: usize,
+    ) -> Result<HttpResponse, EgressError> {
+        let mut response = self
+            .agent
+            .get(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .map_err(|e| EgressError::Network(e.to_string()))?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(max_response_bytes as u64)
+            .read_to_vec()
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => EgressError::ResponseTooLarge,
+                other => EgressError::Network(other.to_string()),
+            })?;
+        Ok(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body,
+        })
+    }
+
     fn post(
         &mut self,
         request: &HttpRequest,

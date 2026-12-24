@@ -16,6 +16,17 @@ pub fn open(app: &App) -> Result<(), String> {
     imp::open(app)
 }
 
+/// Opens a web page in the default browser. Only `https` addresses, so this cannot be used to run anything.
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Only https pages can be opened".into());
+    }
+    imp::open(&App {
+        name: "the browser".into(),
+        target: url.into(),
+    })
+}
+
 #[cfg(windows)]
 mod imp {
     use super::App;

@@ -253,6 +253,7 @@ struct HerView {
     size: f64,
     always_on_top: bool,
     voice_muted: bool,
+    weather_city: String,
     /// `None` where "start with Windows" does not exist.
     start_with_windows: Option<bool>,
     can_save: bool,
@@ -270,6 +271,7 @@ struct HerChoices {
     size: f64,
     always_on_top: bool,
     voice_muted: bool,
+    weather_city: String,
 }
 
 /// A full-screen app is in front.
@@ -306,6 +308,7 @@ fn her_get(app: AppHandle) -> HerView {
         size: settings.size(),
         always_on_top: settings.always_on_top,
         voice_muted: settings.voice_muted,
+        weather_city: settings.weather_city,
         start_with_windows: platform_win::autostart::is_enabled(),
         can_save: app.state::<engine::SettingsFile>().0.is_some(),
         clips_folder: clips::folder(&app).map(|dir| dir.display().to_string()),
@@ -329,6 +332,7 @@ fn her_set(
     settings.size = settings.size();
     settings.always_on_top = choices.always_on_top;
     settings.voice_muted = choices.voice_muted;
+    settings.weather_city = choices.weather_city.trim().chars().take(80).collect();
     if let Some(path) = file.0.as_deref() {
         settings
             .save(path)

@@ -64,6 +64,10 @@ enum Command {
     Chat {
         text: String,
     },
+    /// Something to say that arrived late, such as the weather.
+    Say {
+        line: String,
+    },
     /// The AI worker finished a question (successfully or not).
     ChatReply {
         user: String,
@@ -121,6 +125,12 @@ impl EngineHandle {
 
     /// Passes on something the user said to her. Does not wait: her answer arrives as a `said` event
     /// (and, when she has a body, as an `engine-event` with the same text as a subtitle).
+    pub fn say(&self, line: String) -> Result<(), String> {
+        self.commands
+            .send(Command::Say { line })
+            .map_err(|_| "the engine has stopped".to_string())
+    }
+
     pub fn chat(&self, text: String) -> Result<(), String> {
         self.commands
             .send(Command::Chat { text })
@@ -846,7 +856,7 @@ fn run(
                 continue;
             }
             // The time, a sum or "open …": also answered here and kept out of memory and away from any AI.
-            if let Some(line) = crate::quick::answer(&text, unix_ms()) {
+            if let Some(line) = crate::quick::answer(app, &text, unix_ms()) {
                 if let Some(turn) = brain.chat_with(now, &text, Some(line)) {
                     if crate::logging() {
                         eprintln!("[engine] quick: {text:?} -> {:?}", turn.reply);
@@ -893,6 +903,12 @@ fn run(
             if !asked {
                 answer(brain, app, &mut ai, &mut services.memory, &text, None, now);
             }
+        } else if let Some(Command::Say { line }) = command {
+            if crate::logging() {
+                eprintln!("[engine] later: {line:?}");
+            }
+            let event = brain.announce(now_ms(), &line);
+            let _ = announce(app, event);
         } else if let Some(Command::ChatReply { user, result }) = command {
             let now = now_ms();
             let mut text = None;

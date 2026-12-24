@@ -549,6 +549,7 @@ async function setUpHer(): Promise<void> {
   const onTop = $<HTMLInputElement>("ontop");
   const autostart = $<HTMLInputElement>("autostart");
   const mute = $<HTMLInputElement>("mute");
+  const city = $<HTMLInputElement>("city");
   const message = $<HTMLElement>("hermsg");
   const fail = (error: unknown): void => {
     message.textContent = String(error);
@@ -564,6 +565,7 @@ async function setUpHer(): Promise<void> {
     showSize();
     onTop.checked = view.alwaysOnTop;
     mute.checked = view.voiceMuted;
+    city.value = view.weatherCity;
     autostart.checked = view.startWithWindows === true;
     autostart.disabled = view.startWithWindows === null;
     $<HTMLElement>("autonote").hidden = view.startWithWindows !== null;
@@ -580,10 +582,11 @@ async function setUpHer(): Promise<void> {
       size: Number(size.value) / 100,
       alwaysOnTop: onTop.checked,
       voiceMuted: mute.checked,
+      weatherCity: city.value,
     };
     invoke("her_set", { choices }).catch(fail);
   };
-  for (const box of [gravity, life, onTop, mute, size]) box.addEventListener("change", apply);
+  for (const box of [gravity, life, onTop, mute, city, size]) box.addEventListener("change", apply);
   size.addEventListener("input", showSize); // the number follows the slider; she resizes when it is let go
   autostart.addEventListener("change", () => {
     message.textContent = "";
@@ -608,6 +611,7 @@ interface HerView {
   size: number;
   alwaysOnTop: boolean;
   voiceMuted: boolean;
+  weatherCity: string;
   startWithWindows: boolean | null;
   canSave: boolean;
   clipsFolder: string | null;

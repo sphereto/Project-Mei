@@ -72,6 +72,16 @@ pub trait Transport: Send {
         timeout: Duration,
         max_response_bytes: usize,
     ) -> Result<HttpResponse, EgressError>;
+
+    /// Sends one GET, under the same rules. A transport that only posts refuses.
+    fn get(
+        &mut self,
+        _url: &str,
+        _timeout: Duration,
+        _max_response_bytes: usize,
+    ) -> Result<HttpResponse, EgressError> {
+        Err(EgressError::Denied("this transport cannot GET".into()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +206,20 @@ impl<T: Transport> Gateway<T> {
                 self.policy.max_request_bytes
             )));
         }
+        self.admit(now_ms)?;
+        self.transport
+            .post(request, self.policy.timeout, self.policy.max_response_bytes)
+    }
+
+    pub fn get(&mut self, url: &str, now_ms: u64) -> Result<HttpResponse, EgressError> {
+        self.policy.check_url(url)?;
+        self.admit(now_ms)?;
+        self.transport
+            .get(url, self.policy.timeout, self.policy.max_response_bytes)
+    }
+
+    /// Counts this request against the per-minute limit.
+    fn admit(&mut self, now_ms: u64) -> Result<(), EgressError> {
         while self
             .recent
             .front()
@@ -207,8 +231,7 @@ impl<T: Transport> Gateway<T> {
             return Err(EgressError::Denied("too many requests this minute".into()));
         }
         self.recent.push_back(now_ms);
-        self.transport
-            .post(request, self.policy.timeout, self.policy.max_response_bytes)
+        Ok(())
     }
 }
 

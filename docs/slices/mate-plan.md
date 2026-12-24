@@ -59,3 +59,5 @@ Details for authoring are in `../guides/animation-authoring.md`.
   is called done.
 
 Quick commands (time, date, sums, opening apps) are built; see `m4a-quick-commands.md`.
+
+Weather and web search are built; see `m4b-weather-and-search.md`.
