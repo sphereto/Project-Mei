@@ -45,7 +45,7 @@ jobs:
       # test folder. Download it from the run's "Artifacts" section.
       - run: ./scripts/package-windows.ps1 -Profile ${{ inputs.profile || 'debug' }}
         shell: pwsh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: DesktopCompanion-test-windows
           path: dist-windows/DesktopCompanion-test
