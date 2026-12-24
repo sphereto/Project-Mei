@@ -61,3 +61,5 @@ Details for authoring are in `../guides/animation-authoring.md`.
 Quick commands (time, date, sums, opening apps) are built; see `m4a-quick-commands.md`.
 
 Weather and web search are built; see `m4b-weather-and-search.md`.
+
+Loose phrasing through a connected AI is built; see `m4c-loose-phrasing.md`.

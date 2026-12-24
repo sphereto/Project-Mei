@@ -81,17 +81,42 @@ impl Ai {
     }
 
     pub fn begin(&mut self, moment: &Moment, user: &str, engine_ms: u64, unix_ms: u64) -> Begin {
-        if self.pending {
-            return Begin::Skip(Skip::Busy);
-        }
-        if !self.backoff.is_open(engine_ms) {
-            return Begin::Skip(Skip::Paused);
-        }
-        if let Err(blocked) = self.budget.check(unix_ms) {
-            return Begin::Skip(Skip::Budget(blocked));
+        if let Some(skip) = self.blocked(engine_ms, unix_ms) {
+            return Begin::Skip(skip);
         }
         self.pending = true;
         Begin::Ask(build_request(&self.persona, moment, &self.history, user))
+    }
+
+    /// A small job with its own instructions: no persona and no conversation go with it. It is counted against the
+    /// budget like any other question, and `finish` is called for it the same way.
+    pub fn begin_task(
+        &mut self,
+        instructions: &str,
+        user: &str,
+        engine_ms: u64,
+        unix_ms: u64,
+    ) -> Begin {
+        if let Some(skip) = self.blocked(engine_ms, unix_ms) {
+            return Begin::Skip(skip);
+        }
+        self.pending = true;
+        Begin::Ask(Request {
+            system: instructions.to_string(),
+            history: Vec::new(),
+            user: user.to_string(),
+            max_tokens: 100,
+        })
+    }
+
+    fn blocked(&mut self, engine_ms: u64, unix_ms: u64) -> Option<Skip> {
+        if self.pending {
+            return Some(Skip::Busy);
+        }
+        if !self.backoff.is_open(engine_ms) {
+            return Some(Skip::Paused);
+        }
+        self.budget.check(unix_ms).err().map(Skip::Budget)
     }
 
     /// Drops the short-term conversation, so that nothing said so far goes into another request. Used when the person

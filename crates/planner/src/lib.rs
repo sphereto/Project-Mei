@@ -4,6 +4,7 @@
 //! can use a fixed one and the app uses the computer's. Saving is the host's job: [`Planner::to_json`] and
 //! [`Planner::from_json`].
 
+pub mod loose;
 pub mod phrase;
 pub mod quick;
 pub mod weather;

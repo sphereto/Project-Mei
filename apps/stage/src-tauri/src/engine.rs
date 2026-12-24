@@ -10,6 +10,8 @@ use brain::life::{self, Loaded};
 use brain::{ActivitiesProfile, BodyView, Brain, Event, Floor, Perch};
 use memory::Memory;
 use memory::vault::KeyKeeper;
+use planner::TimeZone;
+use planner::loose::{INSTRUCTIONS, Reading, needs_help, read_answer};
 use provider::ai::{Ai, Begin};
 use provider::budget::{Budget, BudgetConfig, Status};
 use provider::http::HttpProvider;
@@ -557,6 +559,41 @@ fn build_ai(
     })
 }
 
+/// Where a loosely worded request stands.
+#[derive(Default)]
+struct Loose {
+    /// With the AI now: the whole request, and the latest thing you said.
+    asked: Option<(String, String)>,
+    /// Waiting for you to say when: the request so far, and since when.
+    waiting: Option<(String, u64)>,
+    /// To be handled as typed, without asking the AI to reword it again.
+    pass: Option<String>,
+}
+
+/// How long "When should I remind you?" waits for an answer.
+const ANSWER_WINDOW_MS: u64 = 2 * 60_000;
+
+impl Loose {
+    /// What to ask the AI about, if this needs it. Only the next thing said can answer "when?".
+    fn full_request(&mut self, text: &str, now: u64) -> Option<String> {
+        let zone = TimeZone::system();
+        let waiting = self
+            .waiting
+            .take()
+            .filter(|(_, since)| now.saturating_sub(*since) < ANSWER_WINDOW_MS);
+        match waiting {
+            // An answer such as "in ten minutes" is not a command of its own.
+            Some((request, _))
+                if planner::phrase::parse(text, now, &zone).is_none()
+                    && planner::quick::parse(text, now, &zone).is_none() =>
+            {
+                Some(format!("{request}. {text}"))
+            }
+            _ => needs_help(text, now, &zone).then(|| text.to_string()),
+        }
+    }
+}
+
 /// She answers the user: with `ai_text` if the AI gave a usable one, otherwise from her own lines.
 fn answer(
     brain: &mut Brain,
@@ -745,6 +782,7 @@ fn run(
     services: &mut Services,
 ) {
     let mut ai = (services.rebuild)();
+    let mut loose = Loose::default();
     services.memory.set_enabled(services.remember_setting());
     services.memory.sweep(unix_ms());
     after_memory_change(brain, &services.memory, unix_ms());
@@ -842,8 +880,24 @@ fn run(
             }
         } else if let Some(Command::Chat { text }) = command {
             let now = now_ms();
+            // A loosely worded request, or the answer to "when?", goes to the AI to be put into plain words.
+            let chat_as_is = loose.pass.take().is_some_and(|passed| passed == text);
+            if !chat_as_is
+                && let Some(state) = ai.as_mut()
+                && let Some(request) = loose.full_request(&text, unix_ms())
+                && let Begin::Ask(job) = state.ai.begin_task(INSTRUCTIONS, &request, now, unix_ms())
+            {
+                if state.jobs.send(job).is_ok() {
+                    loose.asked = Some((request, text));
+                    continue;
+                }
+                let error = ProviderError::Unavailable {
+                    message: "the AI worker stopped".into(),
+                };
+                state.ai.finish(Err(error), now, unix_ms());
+            }
             // A request about reminders or the list is carried out here. It is not learned from, not kept in the
-            // transcript and never sent to an AI.
+            // transcript and never sent to an AI (except as above, to be reworded).
             if let Some(line) = services.plans.chat(&services.memory, &text, unix_ms()) {
                 let event = brain.chat_with(now, &text, Some(line));
                 if let Some(turn) = event {
@@ -924,6 +978,40 @@ fn run(
                 }
                 text = done.text;
                 save_budget(state);
+            }
+            if let Some((request, latest)) = loose.asked.take() {
+                let zone = TimeZone::system();
+                let reading = read_answer(text.as_deref().unwrap_or("NO"), unix_ms(), &zone);
+                let line = match reading {
+                    Reading::Command(command) => {
+                        if crate::logging() {
+                            eprintln!("[engine] reworded {request:?} -> {command:?}");
+                        }
+                        services.plans.chat(&services.memory, &command, unix_ms())
+                    }
+                    Reading::Ask => {
+                        loose.waiting = Some((request, unix_ms()));
+                        Some("When should I remind you?".to_string())
+                    }
+                    Reading::No => None,
+                };
+                match line {
+                    Some(line) => {
+                        if let Some(turn) = brain.chat_with(now, &latest, Some(line)) {
+                            let _ = announce(app, turn.event);
+                        }
+                        let _ = app.emit("plans-changed", ());
+                    }
+                    // Not a request after all (or no usable answer): handle it as it was typed.
+                    None => {
+                        loose.pass = Some(latest.clone());
+                        if let Err(e) = app.state::<EngineHandle>().chat(latest) {
+                            eprintln!("warning: {e}");
+                        }
+                    }
+                }
+                let _ = app.emit("ai-changed", ());
+                continue;
             }
             answer(brain, app, &mut ai, &mut services.memory, &user, text, now);
         } else if let Some(Command::Plans { op, reply }) = command {
