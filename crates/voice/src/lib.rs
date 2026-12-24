@@ -1,4 +1,4 @@
-//! Lip-sync from loudness: how far her mouth is open in each short slice of a WAV recording.
+//! The parts of her voice and hearing that are plain data: lip-sync levels, WAV files and transcripts.
 //!
 //! Rust note: `Option` is used with `?` throughout, so any missing or short piece of the file simply gives `None`.
 
@@ -59,25 +59,62 @@ pub fn mouth_levels(wav: &[u8]) -> Option<Vec<u8>> {
     )
 }
 
+/// A mono 16-bit WAV file holding these samples.
+pub fn wav_from_samples(rate: u32, samples: &[i16]) -> Vec<u8> {
+    let size = samples.len() as u32 * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + size).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1, 0, 1, 0]);
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend([2, 0, 16, 0]);
+    out.extend(b"data");
+    out.extend(size.to_le_bytes());
+    out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    out
+}
+
+/// A short rising two-note tone: "I'm listening".
+pub fn chime() -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let note = |hz: f32| {
+        (0..RATE / 16).map(move |i| {
+            let t = i as f32 / RATE as f32;
+            // Fading both ends of each note avoids clicks.
+            let fade = (i.min(RATE / 16 - i) as f32 / 160.0).min(1.0);
+            ((t * hz * std::f32::consts::TAU).sin() * fade * 6000.0) as i16
+        })
+    };
+    let samples: Vec<i16> = note(660.0).chain(note(880.0)).collect();
+    wav_from_samples(RATE, &samples)
+}
+
+/// What the recogniser printed, as one chat message. It marks noises like `[BLANK_AUDIO]` or `(wind blowing)`;
+/// those are not words, so they are left out.
+pub fn clean_transcript(printed: &str, max_chars: usize) -> String {
+    let mut depth = 0u32;
+    let mut words = String::new();
+    for c in printed.chars() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => words.push(c),
+            _ => {}
+        }
+    }
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(max_chars).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A mono 16-bit WAV at 1000 samples a second, so one slice is 40 samples.
+    /// At 1000 samples a second one slice is 40 samples.
     fn wav(samples: &[i16]) -> Vec<u8> {
-        let size = samples.len() as u32 * 2;
-        let mut out = b"RIFF".to_vec();
-        out.extend((36 + size).to_le_bytes());
-        out.extend(b"WAVEfmt ");
-        out.extend(16u32.to_le_bytes());
-        out.extend([1, 0, 1, 0]);
-        out.extend(1000u32.to_le_bytes());
-        out.extend(2000u32.to_le_bytes());
-        out.extend([2, 0, 16, 0]);
-        out.extend(b"data");
-        out.extend(size.to_le_bytes());
-        out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-        out
+        wav_from_samples(1000, samples)
     }
 
     #[test]
@@ -93,5 +130,20 @@ mod tests {
         assert_eq!(mouth_levels(&wav(&[0; 40])), Some(vec![0]));
         assert_eq!(mouth_levels(b"not a sound"), None);
         assert_eq!(mouth_levels(&wav(&[1; 40])[..20]), None);
+    }
+
+    #[test]
+    fn the_chime_is_short_and_audible() {
+        let levels = mouth_levels(&chime()).unwrap();
+        assert!(levels.len() <= 4);
+        assert!(levels.contains(&100));
+    }
+
+    #[test]
+    fn transcripts_are_tidied() {
+        let printed = " [BLANK_AUDIO]\n Remind me in five minutes.\n (door closes)\n";
+        assert_eq!(clean_transcript(printed, 400), "Remind me in five minutes.");
+        assert_eq!(clean_transcript("[BLANK_AUDIO]", 400), "");
+        assert_eq!(clean_transcript("abcdef", 3), "abc");
     }
 }

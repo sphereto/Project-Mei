@@ -705,12 +705,15 @@ struct Said {
 /// Sends an event to the Stage, and her words (if any) to the chat window.
 fn announce(app: &AppHandle, event: Event) -> Result<(), tauri::Error> {
     if let Some(say) = &event.say {
-        // Not over a full-screen app (a game, a presentation).
+        // Not over a full-screen app (a game, a presentation), unless you just asked her aloud.
         let fullscreen = app
             .try_state::<crate::Fullscreen>()
             .is_some_and(|f| f.0.load(Ordering::SeqCst));
-        if !fullscreen && let Some(voice) = app.try_state::<crate::voice::Voice>() {
-            voice.say(&say.text);
+        if let Some(voice) = app.try_state::<crate::voice::Voice>() {
+            let asked = voice.take_answer();
+            if asked || !fullscreen {
+                voice.say(&say.text);
+            }
         }
         let _ = app.emit(
             "said",
@@ -840,6 +843,16 @@ fn run(
                     let _ = announce(app, turn.event);
                 }
                 let _ = app.emit("plans-changed", ());
+                continue;
+            }
+            // The time, a sum or "open …": also answered here and kept out of memory and away from any AI.
+            if let Some(line) = crate::quick::answer(&text, unix_ms()) {
+                if let Some(turn) = brain.chat_with(now, &text, Some(line)) {
+                    if crate::logging() {
+                        eprintln!("[engine] quick: {text:?} -> {:?}", turn.reply);
+                    }
+                    let _ = announce(app, turn.event);
+                }
                 continue;
             }
             let mut asked = false;

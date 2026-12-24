@@ -24,6 +24,7 @@ memory = { path = "../../../crates/memory" }
 planner = { path = "../../../crates/planner" }
 egress = { path = "../../../crates/egress" }
 voice = { path = "../../../crates/voice" }
+tauri-plugin-global-shortcut = "2"
 
 [lints.rust]
 unsafe_code = "deny"

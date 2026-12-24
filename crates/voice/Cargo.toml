@@ -1,6 +1,6 @@
 [package]
 name = "voice"
-description = "Turns spoken audio into a mouth-opening timeline for lip-sync (ADR-0020). No OS calls."
+description = "Lip-sync levels, WAV files and transcript tidying (ADR-0020). No OS calls."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

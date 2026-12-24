@@ -55,6 +55,8 @@ export interface Host {
   onSize(callback: (size: number) => void): void;
   /** She started or stopped speaking: the mouth timeline. */
   onMouth(callback: (frameMs: number, levels: number[]) => void): void;
+  /** Words for her bubble that she does not say aloud, like "Listening…". A duration of 0 removes the bubble. */
+  onCaption(callback: (text: string, durationMs: number) => void): void;
   /** Opens the chat window (she was double-clicked). */
   openChat(): void;
 }
@@ -132,6 +134,11 @@ async function createTauriHost(): Promise<Host> {
         callback(event.payload.frameMs, event.payload.levels),
       );
     },
+    onCaption(callback) {
+      void listen<{ text: string; durationMs: number }>("caption", (event) =>
+        callback(event.payload.text, event.payload.durationMs),
+      );
+    },
     onSize(callback) {
       void listen<number>("size", (event) => callback(event.payload));
     },
@@ -166,6 +173,7 @@ function createBrowserHost(): Host {
     },
     onSize() {},
     onMouth() {},
+    onCaption() {},
     openChat() {
       console.log("open chat");
     },

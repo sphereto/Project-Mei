@@ -3,6 +3,7 @@
 // What you type goes to the engine with `chat_send`. Her words come back as `said` events, the same ones that
 // become subtitles on the Stage, so lines she says on her own (while she rests, or when she wakes) show up here too.
 
+import { HoldToTalk } from "./talk";
 import { Transcript, describeAi, type AiView } from "./chatlog";
 import { earlierLines, fadedReason, memoryNote, splitFacts, type FactView, type MemoryView } from "./memoryview";
 import { dueSoon, plansWhen, type PlansView } from "./plansview";
@@ -88,6 +89,54 @@ function showEarlier(view: MemoryView | null): void {
   log.scrollTop = log.scrollHeight;
 }
 
+/** Hold the button (or Space / Enter on it) to talk. What she heard is sent like a typed message. */
+function setUpMic(invoke: <T>(command: string) => Promise<T>): void {
+  const mic = document.getElementById("mic") as HTMLButtonElement;
+  let limit = 0;
+  const talk = new HoldToTalk({
+    start: () => invoke("listen_start"),
+    stop: () => invoke<string>("listen_stop"),
+    heard: (text) => {
+      // A half-typed message is kept.
+      const draft = input.value;
+      input.value = text;
+      form.requestSubmit();
+      input.value = draft;
+    },
+    failed: (error) => {
+      mic.setAttribute("aria-pressed", "false");
+      append("her", String(error));
+    },
+  });
+  const press = (): void => {
+    mic.setAttribute("aria-pressed", "true");
+    talk.press();
+    // The recording holds 30 seconds.
+    window.clearTimeout(limit);
+    limit = window.setTimeout(release, 30_000);
+  };
+  const release = (): void => {
+    window.clearTimeout(limit);
+    mic.setAttribute("aria-pressed", "false");
+    void talk.release();
+  };
+  mic.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    mic.setPointerCapture(event.pointerId);
+    press();
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture", "blur"]) mic.addEventListener(name, release);
+  const isTalkKey = (key: string): boolean => key === " " || key === "Enter";
+  mic.addEventListener("keydown", (event) => {
+    if (!isTalkKey(event.key)) return;
+    event.preventDefault();
+    if (!event.repeat) press();
+  });
+  mic.addEventListener("keyup", (event) => {
+    if (isTalkKey(event.key)) release();
+  });
+}
+
 async function start(): Promise<void> {
   // Opened in a plain browser (for example `vite dev` without Tauri): chat with a canned echo so the page can be seen.
   if (!("__TAURI_INTERNALS__" in window)) {
@@ -111,6 +160,7 @@ async function start(): Promise<void> {
   await listen("ai-changed", refreshMeter);
   refreshMeter();
   showEarlier(await invoke<MemoryView>("memory_get").catch(() => null));
+  setUpMic(invoke);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = input.value.trim();
@@ -546,6 +596,8 @@ async function setUpHer(): Promise<void> {
   gear.addEventListener("click", () => void load().catch(fail));
   // The tray menu can mute her while this is open.
   const { listen } = await import("@tauri-apps/api/event");
+  // What you said with the talk key.
+  await listen<{ text: string }>("you-said", (event) => append("you", event.payload.text));
   await listen("her-changed", () => void load().catch(fail));
   await load();
 }

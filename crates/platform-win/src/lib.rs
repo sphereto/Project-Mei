@@ -5,8 +5,10 @@
 
 use overlay_core::ForegroundState;
 
+pub mod apps;
 pub mod autostart;
 pub mod credential;
+pub mod mic;
 pub mod protect;
 pub mod speech;
 

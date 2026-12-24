@@ -52,3 +52,4 @@ supersede them with a new ADR.
 | 0034 | Development-only tolerance for VRM 0.x | Proposed |
 | 0035 | Lean delivery: no hardware gating, no measurement ceremony | Accepted |
 | 0036 | A desktop mate and assistant; life simulation discontinued | Accepted |
+| 0037 | Opening apps from your own words | Accepted |

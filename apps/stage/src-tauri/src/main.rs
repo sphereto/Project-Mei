@@ -15,8 +15,11 @@
 
 mod clips;
 mod engine;
+mod listen;
 mod perception;
 mod plans;
+mod quick;
+mod talk_key;
 mod voice;
 
 use brain::{BodyView, Floor};
@@ -794,6 +797,13 @@ fn main() {
         .manage(shared)
         .manage(StageControl::default())
         .manage(perception::SurfacesState::default())
+        .manage(listen::Listening::default())
+        // Closing the chat window must never leave the microphone open.
+        .on_window_event(|window, event| {
+            if window.label() == COMPANION && matches!(event, tauri::WindowEvent::Destroyed) {
+                listen::cancel(window.app_handle());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             set_hit_shapes,
             stage_ready,
@@ -803,6 +813,8 @@ fn main() {
             engine_attach,
             engine_body_event,
             chat_send,
+            listen::listen_start,
+            listen::listen_stop,
             ai_status,
             ai_settings_get,
             her_get,
@@ -853,7 +865,14 @@ fn main() {
             {
                 eprintln!("warning: cannot make {}: {e}", dir.display());
             }
+            // Made at once, so there is somewhere to put the speech files.
+            if let Some(dir) = listen::folder(handle)
+                && let Err(e) = std::fs::create_dir_all(&dir)
+            {
+                eprintln!("warning: cannot make {}: {e}", dir.display());
+            }
             open_stage(handle)?;
+            talk_key::register(handle)?;
             if let Err(e) = add_tray(handle) {
                 eprintln!("warning: no tray icon, use Task Manager or COMPANION_AUTOQUIT_SECS to exit: {e}");
             }

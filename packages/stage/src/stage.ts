@@ -161,6 +161,7 @@ export class Stage {
     this.setScale(options.size ?? 1);
     this.subtitles = new SubtitleView(this.scene, this.pxPerMeter);
     options.host.onSize((size) => this.setSize(size));
+    options.host.onCaption((text, durationMs) => this.subtitles.show(text, durationMs, performance.now()));
     options.host.onMouth((frameMs, levels) => this.mouth.start(frameMs, levels, performance.now()));
     options.host.onEngineEvent((event) => {
       this.body.apply(event);

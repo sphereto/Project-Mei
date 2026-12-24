@@ -5,6 +5,7 @@
 //! [`Planner::from_json`].
 
 pub mod phrase;
+pub mod quick;
 mod when;
 
 pub use when::{Repeat, clock_text, when_text};

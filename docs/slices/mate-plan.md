@@ -34,8 +34,8 @@ Done when: a reminder set yesterday reaches you today after a restart.
 - First speaking: Windows or cloud voice (ADR-0020), lip-sync, mute.
 - Then push-to-talk. Wake word only after that, with a visible indicator.
 
-**Built so far:** speaking with the Windows voice, lip-sync and mute; see `m3a-voice.md`. **Left:** push-to-talk, wake word,
-and a try on Windows.
+**Built so far:** speaking with the Windows voice, lip-sync and mute (`m3a-voice.md`), and push-to-talk
+(`m3b-push-to-talk.md`), and a talk key (`m3c-talk-key.md`). **Left:** wake word, and a try on Windows.
 
 ## M4. Help on your PC
 - Permission prompts and a log first (ADR-0015).
@@ -57,3 +57,5 @@ Details for authoring are in `../guides/animation-authoring.md`.
 ## Open
 - None of the built Windows-only parts has been confirmed on Windows since the early Stage tests. Worth doing before M1
   is called done.
+
+Quick commands (time, date, sums, opening apps) are built; see `m4a-quick-commands.md`.

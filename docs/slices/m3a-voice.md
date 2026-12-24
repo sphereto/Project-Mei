@@ -29,4 +29,4 @@ She stays quiet while a full-screen app is in front.
 - No cloud voice, no choosing a voice, and no speed test of the local voice (all allowed for by ADR-0020).
 - The mouth follows loudness, not the shapes of the sounds.
 - Testing without Windows: `COMPANION_FAKE_VOICE=1`.
-- Push-to-talk is the next step.
+- Push-to-talk is described in `m3b-push-to-talk.md`.

@@ -1,7 +1,9 @@
 //! Her voice: one thread that speaks the newest line and tells the Stage how to move her mouth.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
 
 use platform_win::speech::{Playback, synthesize};
 use serde::Serialize;
@@ -18,14 +20,40 @@ struct Mouth {
 pub struct Voice {
     lines: Sender<Option<String>>,
     muted: AtomicBool,
+    /// Quiet while the microphone is open.
+    held: AtomicBool,
+    /// Until when the next line counts as the answer to something you asked aloud.
+    answer_due: Mutex<Option<Instant>>,
 }
 
 impl Voice {
     /// Says a line, cutting off the one before. Nothing happens while muted.
     pub fn say(&self, text: &str) {
-        if !self.muted.load(Ordering::SeqCst) {
+        if !self.muted.load(Ordering::SeqCst) && !self.held.load(Ordering::SeqCst) {
             let _ = self.lines.send(Some(text.to_string()));
         }
+    }
+
+    /// Stops her and keeps her quiet until called again with `false`.
+    pub fn hold(&self, held: bool) {
+        self.held.store(held, Ordering::SeqCst);
+        if held {
+            let _ = self.lines.send(None);
+        }
+    }
+
+    pub fn expect_answer(&self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        *self.answer_due.lock().unwrap_or_else(|p| p.into_inner()) = Some(until);
+    }
+
+    /// True once, for the line that answers a spoken question.
+    pub fn take_answer(&self) -> bool {
+        self.answer_due
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// Muting also stops what she is saying.
@@ -85,5 +113,7 @@ pub fn spawn(app: AppHandle, muted: bool) -> Voice {
     Voice {
         lines,
         muted: AtomicBool::new(muted),
+        held: AtomicBool::new(false),
+        answer_due: Mutex::new(None),
     }
 }

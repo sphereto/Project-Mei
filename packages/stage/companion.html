@@ -44,6 +44,9 @@
       #settings .note { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
       #settings .error { color: var(--accent); font-size: 13px; margin-top: 8px; }
       #settings .ok { color: var(--muted); font-size: 13px; margin-top: 8px; }
+      #mic[aria-pressed="true"] { outline: 3px solid var(--text); animation: pulse 1s infinite alternate; }
+      @keyframes pulse { to { opacity: 0.6; } }
+      #mic { touch-action: none; }
       #meter { margin: 0; padding: 0 16px 10px; background: var(--panel); font-size: 12px; color: var(--muted); }
       #meter.high { color: #b9770e; }
       #meter.stopped, #meter.paused { color: var(--accent); }
@@ -210,6 +213,7 @@
     <div id="log" role="log" aria-live="polite"></div>
     <form id="form" autocomplete="off">
       <input id="text" type="text" maxlength="400" placeholder="Say something…" aria-label="Message" autofocus />
+      <button id="mic" type="button" title="Hold to talk" aria-label="Hold to talk" aria-pressed="false">🎤</button>
       <button id="send" type="submit">Send</button>
     </form>
     <p id="meter" aria-live="polite"></p>
