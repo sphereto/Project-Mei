@@ -73,6 +73,28 @@ impl<'a> Words<'a> {
     }
 }
 
+/// "twenty" to "ninety".
+fn tens(word: &str) -> Option<u32> {
+    const TENS: [&str; 8] = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let index = TENS.iter().position(|t| *t == word)?;
+    Some((index as u32 + 2) * 10)
+}
+
+/// A number as one or two words ("twenty five", "twenty-five") followed by where it ends.
+fn count(w: &Words, i: usize) -> Option<(u32, usize)> {
+    let word = w.at(i);
+    let (first, second) = word.split_once('-').unwrap_or((word, w.at(i + 1)));
+    if let (Some(t), Some(units @ 1..=9)) = (tens(first), number(second))
+        && second != "a"
+        && second != "an"
+    {
+        return Some((t + units, if word.contains('-') { i + 1 } else { i + 2 }));
+    }
+    number(word).map(|n| (n, i + 1))
+}
+
 fn number(word: &str) -> Option<u32> {
     const NAMES: [&str; 12] = [
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
@@ -83,10 +105,14 @@ fn number(word: &str) -> Option<u32> {
     }
     match word {
         "a" | "an" => Some(1),
+        "thirteen" => Some(13),
+        "fourteen" => Some(14),
         "fifteen" => Some(15),
-        "twenty" => Some(20),
-        "thirty" => Some(30),
-        _ => NAMES.iter().position(|n| *n == word).map(|i| i as u32 + 1),
+        "sixteen" => Some(16),
+        "seventeen" => Some(17),
+        "eighteen" => Some(18),
+        "nineteen" => Some(19),
+        _ => tens(word).or_else(|| NAMES.iter().position(|n| *n == word).map(|i| i as u32 + 1)),
     }
 }
 
@@ -107,14 +133,19 @@ fn duration(w: &Words, i: usize) -> Option<(u64, usize)> {
     loop {
         let (part, next) = if let Some(next) = w.any(end, &["half an hour", "half hour"]) {
             (1_800_000, next)
-        } else if let (Some(n), Some(unit)) = (number(w.at(end)), unit_ms(w.at(end + 1))) {
-            (u64::from(n).checked_mul(unit)?, end + 2)
+        } else if let Some((n, to)) = count(w, end)
+            && let Some(unit) = unit_ms(w.at(to))
+        {
+            (u64::from(n).checked_mul(unit)?, to + 1)
         } else {
             let word = w.at(end);
             let split = word.find(|c: char| !c.is_ascii_digit()).filter(|&s| s > 0);
-            let Some((n, unit)) =
-                split.and_then(|s| Some((word[..s].parse::<u64>().ok()?, unit_ms(&word[s..])?)))
-            else {
+            let Some((n, unit)) = split.and_then(|s| {
+                Some((
+                    word[..s].parse::<u64>().ok()?,
+                    unit_ms(word[s..].trim_start_matches('-'))?,
+                ))
+            }) else {
                 break;
             };
             (n.checked_mul(unit)?, end + 1)
@@ -460,6 +491,22 @@ pub fn parse(text: &str, now_ms: u64, zone: &TimeZone) -> Option<Request> {
         }
     }
 
+    // "Set a 5 minute timer": the length comes first.
+    if let Some(next) = w.any(i, &["set a", "set an", "start a", "start an"])
+        && let Some((ms, to)) = duration(&w, next)
+        && w.at(to) == "timer"
+    {
+        let name = subject(&w, to + 1, (0, 0));
+        return Some(Request::Timer {
+            text: if name.is_empty() {
+                "Timer".into()
+            } else {
+                name
+            },
+            due_ms: now_ms + ms,
+        });
+    }
+
     // Timers.
     let timer = w.any(
         i,
@@ -637,6 +684,22 @@ mod tests {
         assert_eq!(at("snooze"), Some(Request::Snooze(10)));
         assert_eq!(at("snooze for 1 hour"), Some(Request::Snooze(60)));
         assert_eq!(at("cancel that"), Some(Request::Undo));
+    }
+
+    #[test]
+    fn as_speech_recognition_writes_it() {
+        let due = |text| match parse(text, 0, &TimeZone::UTC) {
+            Some(Request::Timer { due_ms, .. } | Request::Remind { due_ms, .. }) => Some(due_ms),
+            _ => None,
+        };
+        for (text, minutes) in [
+            ("Set a 5-minute timer.", 5),
+            ("Set a ten minute timer.", 10),
+            ("Set a timer for forty-five minutes.", 45),
+            ("Remind me in twenty five minutes to stretch.", 25),
+        ] {
+            assert_eq!(due(text), Some(minutes * 60_000), "{text}");
+        }
     }
 
     #[test]

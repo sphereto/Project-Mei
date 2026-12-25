@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 // Tauri expects a fixed dev port (see apps/stage/src-tauri/tauri.conf.json).
 export default defineConfig({

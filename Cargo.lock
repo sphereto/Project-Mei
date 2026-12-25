@@ -178,6 +178,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 name = "egress"
 version = "0.0.0"
 dependencies = [
+ "planner",
  "ureq",
 ]
 
@@ -466,6 +467,7 @@ name = "platform-win"
 version = "0.0.0"
 dependencies = [
  "overlay-core",
+ "voice",
  "windows",
  "windows-sys 0.61.2",
 ]

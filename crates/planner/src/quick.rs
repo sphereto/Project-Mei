@@ -52,14 +52,13 @@ fn weather(s: &str) -> Option<Quick> {
 
 /// Lower case, without the politeness around a command and the punctuation speech recognition adds.
 fn tidy(text: &str) -> String {
-    let lower = text.to_lowercase().replace('’', "'");
+    // Speech recognition puts commas after "okay" and before "please"; a comma inside 1,200 has no space.
+    let lower = text.to_lowercase().replace('’', "'").replace(", ", " ");
     let mut s = lower.trim().trim_end_matches(['.', '?', '!', ',']).trim();
     for lead in ["hey ", "ok ", "okay ", "please ", "can you ", "could you "] {
         s = s.strip_prefix(lead).unwrap_or(s);
     }
-    if let Some(rest) = s.strip_suffix(" please") {
-        s = rest.trim_end_matches(',');
-    }
+    s = s.strip_suffix(" please").unwrap_or(s);
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -114,6 +113,61 @@ pub fn parse(text: &str, now_ms: u64, zone: &TimeZone) -> Option<Quick> {
     }))
 }
 
+/// Speech recognition sometimes writes numbers as words: "twenty five plus one" becomes "25 plus 1". Up to 99.
+fn digits(text: &str) -> String {
+    const SMALL: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 8] = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let small = |word: &str| -> Option<usize> { SMALL.iter().position(|w| *w == word) };
+    let tens = |word: &str| -> Option<usize> {
+        let index = TENS.iter().position(|w| *w == word)?;
+        Some((index + 2) * 10)
+    };
+    let mut out: Vec<String> = Vec::new();
+    // The tens just written, which a following "one" to "nine" adds to.
+    let mut open_tens: Option<usize> = None;
+    for word in text.split(' ') {
+        let (first, second) = word.split_once('-').unwrap_or((word, ""));
+        if let (Some(t), Some(u @ 1..=9)) = (tens(first), small(second)) {
+            out.push((t + u).to_string());
+            open_tens = None;
+        } else if let (Some(t), Some(u @ 1..=9)) = (open_tens, small(word)) {
+            out.pop();
+            out.push((t + u).to_string());
+            open_tens = None;
+        } else if let Some(t) = tens(word) {
+            out.push(t.to_string());
+            open_tens = Some(t);
+        } else {
+            out.push(small(word).map_or_else(|| word.to_string(), |n| n.to_string()));
+            open_tens = None;
+        }
+    }
+    out.join(" ")
+}
+
 #[derive(Clone, Copy)]
 enum Token {
     Number(f64),
@@ -122,7 +176,7 @@ enum Token {
 
 /// `None` if this is not a sum; `Some(None)` if it divides by zero. Multiplying and dividing come first.
 fn calculate(text: &str) -> Option<Option<f64>> {
-    let spaced = text
+    let spaced = digits(text)
         .replace("multiplied by", "*")
         .replace("divided by", "/")
         .replace("percent of", "%")
@@ -258,6 +312,9 @@ mod tests {
             ("7 x 6", "That's 42."),
             ("what is 3 - 5", "That's -2."),
             ("1 / 0", "I can't divide by zero."),
+            ("what's five plus seven", "That's 12."),
+            ("twenty five times two", "That's 50."),
+            ("what is ninety-nine minus forty", "That's 59."),
         ] {
             assert_eq!(say(asked).as_deref(), Some(answer), "{asked}");
         }
@@ -273,6 +330,13 @@ mod tests {
             "what's 5 minus",
         ] {
             assert_eq!(parse(text, 0, &TimeZone::UTC), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn commas_from_speech_recognition_change_nothing() {
+        for text in ["Okay, open Chrome.", "Hey, what time is it?"] {
+            assert!(parse(text, 0, &TimeZone::UTC).is_some(), "{text}");
         }
     }
 

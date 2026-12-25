@@ -178,12 +178,11 @@ mod imp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
     // These run on the non-Windows (session) store. The Windows store is checked by running the app on Windows.
-    #[cfg(not(windows))]
     #[test]
     fn a_secret_can_be_stored_read_and_forgotten() {
         assert_eq!(read("test-key-a").unwrap(), None);
@@ -200,7 +199,6 @@ mod tests {
         delete("test-key-a").unwrap(); // forgetting twice is fine
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn empty_secrets_are_refused_and_names_are_prefixed() {
         assert!(write("test-key-b", "").is_err());

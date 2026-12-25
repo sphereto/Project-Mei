@@ -30,6 +30,9 @@ windows = { version = "0.62", default-features = false, features = [
   "Storage_Streams",
 ] }
 
+[dev-dependencies]
+voice = { path = "../voice" }
+
 # This crate opts out of the workspace-wide `unsafe_code = "deny"`. Keep every `unsafe` block small, next to a
 # comment saying why it is sound, and wrapped so callers never see it.
 [lints.rust]

@@ -1,63 +1,87 @@
-# Linux-first CI (ADR-0025). Engine crates are platform-free, so they are tested on Linux, which uses far
-# fewer included Actions minutes than Windows. Pin third-party actions to commit SHAs in Slice 0.
+# The one workflow that reacts to pushes. It works out what changed and calls the others.
+# Make "ci-ok" the required status check: it covers every job below.
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, so new advisories are noticed even when nothing changes.
+    - cron: "0 3 * * 1"
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  rust-linux:
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      web: ${{ steps.diff.outputs.web }}
+      windows: ${{ steps.diff.outputs.windows }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # No usable base (manual run, schedule, new branch, force push): run everything.
+          if ! files=$(git diff --name-only "$BASE" HEAD 2>/dev/null); then files=".github/"; fi
+          has() { if grep -qE "$1" <<<"$files"; then echo true; else echo false; fi; }
+          shared='^\.github/|^characters/'
+          {
+            echo "rust=$(has "$shared|^crates/|^apps/|^Cargo\.|^rust-toolchain")"
+            echo "web=$(has "$shared|^packages/|^package\.json|^pnpm-")"
+            echo "windows=$(has "$shared|^crates/|^apps/|^packages/|^scripts/|^Cargo\.|^rust-toolchain|^package\.json|^pnpm-")"
+          } >>"$GITHUB_OUTPUT"
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/rust.yml
 
   web:
-    # The Stage renderer (TypeScript): types, unit tests, production build.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm web:check
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    uses: ./.github/workflows/web.yml
 
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+  windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    uses: ./.github/workflows/windows.yml
+
+  security:
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
+    uses: ./.github/workflows/security.yml
 
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - run: bash scripts/check-docs.sh
 
-  secrets:
+  ci-ok:
+    needs: [changes, rust, web, windows, security, docs]
+    if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = "false"

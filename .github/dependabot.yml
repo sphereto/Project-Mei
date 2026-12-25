@@ -4,8 +4,39 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Wait two weeks before proposing a new release, so a bad one has time to be caught.
+    cooldown:
+      default-days: 14
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "cargo"
+    directory: "/apps/stage/src-tauri"
+    schedule:
+      interval: "weekly"
+    # Wait two weeks before proposing a new release, so a bad one has time to be caught.
+    cooldown:
+      default-days: 14
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Wait two weeks before proposing a new release, so a bad one has time to be caught.
+    cooldown:
+      default-days: 14
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-  # Add the npm/pnpm ecosystem when packages/ gets its first package.json (Slice 1).
+    # Wait two weeks before proposing a new release, so a bad one has time to be caught.
+    cooldown:
+      default-days: 14
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]

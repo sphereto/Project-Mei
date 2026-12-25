@@ -20,6 +20,6 @@
     "@types/three": "^0.187.0",
     "typescript": "^5",
     "vite": "^7",
-    "vitest": "^3"
+    "vitest": "^4.1.12"
   }
 }

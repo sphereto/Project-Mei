@@ -9,5 +9,8 @@ publish.workspace = true
 # rustls with the operating system's certificate store (so company proxies and updated roots just work).
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
+[dev-dependencies]
+planner = { path = "../planner" }
+
 [lints]
 workspace = true

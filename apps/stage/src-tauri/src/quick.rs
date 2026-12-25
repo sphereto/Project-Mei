@@ -39,8 +39,13 @@ pub fn answer(app: &AppHandle, text: &str, now_ms: u64) -> Option<String> {
             }
             // The network can be slow, so the answer comes later from another thread.
             let app = app.clone();
+            let asked_aloud = app.state::<crate::voice::Voice>().answer_expected();
             std::thread::spawn(move || {
                 let line = weather(&city, tomorrow);
+                // "Let me check" used up the mark, so the real answer needs it again.
+                if asked_aloud {
+                    app.state::<crate::voice::Voice>().expect_answer();
+                }
                 if let Err(e) = app.state::<crate::engine::EngineHandle>().say(line) {
                     eprintln!("warning: {e}");
                 }

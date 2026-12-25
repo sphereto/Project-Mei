@@ -47,6 +47,14 @@ impl Voice {
         *self.answer_due.lock().unwrap_or_else(|p| p.into_inner()) = Some(until);
     }
 
+    /// Whether the question being handled was asked aloud.
+    pub fn answer_expected(&self) -> bool {
+        self.answer_due
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|until| Instant::now() < until)
+    }
+
     /// True once, for the line that answers a spoken question.
     pub fn take_answer(&self) -> bool {
         self.answer_due

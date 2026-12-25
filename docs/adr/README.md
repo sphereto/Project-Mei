@@ -53,3 +53,4 @@ supersede them with a new ADR.
 | 0035 | Lean delivery: no hardware gating, no measurement ceremony | Accepted |
 | 0036 | A desktop mate and assistant; life simulation discontinued | Accepted |
 | 0037 | Opening apps from your own words | Accepted |
+| 0038 | Modular CI for a public repository | Accepted |

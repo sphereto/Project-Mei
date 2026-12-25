@@ -41,9 +41,9 @@ license summary).
 
 - **On your machine:** `./scripts/package-windows.ps1` (add `-Profile release` for the optimized build). It
   produces `dist-windows/DesktopCompanion-test.zip` with `stage-app.exe`, `run-stage.ps1` and a README.
-- **From GitHub:** push the repository, open Actions, choose "windows", Run workflow (pick debug or release).
-  When it finishes, download "DesktopCompanion-test-windows" from the run's Artifacts. The same workflow also
-  runs on every push to `main` and on pull requests labelled `windows`.
+- **From GitHub:** push to `main` or open a pull request; the "ci" run builds it when code changed. To build by
+  hand, open Actions, choose "windows", Run workflow (pick debug or release). Either way, download
+  "DesktopCompanion-test-windows" from the run's Artifacts.
 - The debug build opens a console window with logs; the release build has no console.
 
 ## Running the Stage (Slice 1)
