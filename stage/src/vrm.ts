@@ -7,6 +7,7 @@ import { LOOPING, type ClipLayer, type ClipSlot } from "./clips";
 import { TARGET_HEIGHT_M } from "./character";
 import { EXPRESSIONS } from "./reactions";
 import { handPose } from "./hands";
+import { stance } from "./stance";
 
 /** Pairs of humanoid bones that form the hit-map capsules, with a radius in meters at the model's natural scale. */
 const BODY_PAIRS: Array<[VRMHumanBoneName, VRMHumanBoneName, number]> = [
@@ -55,6 +56,9 @@ const MAX_PHYSICS_ELAPSED_S = 0.1;
 const POSED_BONES: VRMHumanBoneName[] = [
   "head",
   "neck",
+  "hips",
+  "leftFoot",
+  "rightFoot",
   "spine",
   "chest",
   "leftUpperArm",
@@ -206,11 +210,13 @@ export class VrmCharacter implements Character {
     const head = humanoid.getNormalizedBoneNode("head");
     const neck = humanoid.getNormalizedBoneNode("neck");
     const { emote, slump, idle } = input;
+    const standing = Math.max(0, 1 - input.walk.blend - input.sit - input.floorSit - slump);
+    const pose = stance(input.time, standing);
     if (head) {
       head.rotation.set(
         input.gaze.pitch * 0.35 + emote.headPitch * 0.7 + SLUMP_HEAD * slump + idle.headPitch * 0.7,
         input.gaze.yaw * 0.35 + emote.headYaw * 0.7 + idle.headYaw * 0.7,
-        idle.headRoll * 0.7,
+        idle.headRoll * 0.7 + pose.headRoll,
       );
     }
     if (neck) {
@@ -246,17 +252,31 @@ export class VrmCharacter implements Character {
     const hips = humanoid.getNormalizedBoneNode("hips");
     if (hips && this.hipsRest) {
       // A 0.x model is turned round inside, so sideways is mirrored too.
-      hips.position.x = this.hipsRest.x + (this.mirror * idle.hipsShift) / this.scale;
+      hips.position.x = this.hipsRest.x + (this.mirror * (idle.hipsShift + pose.shift)) / this.scale;
     }
-    const lean = -idle.hipsShift / LEG_LENGTH_M;
-    for (const name of ["leftUpperLeg", "rightUpperLeg"] as const) {
-      const leg = humanoid.getNormalizedBoneNode(name);
-      if (leg) leg.rotation.z = lean;
+    const lean = -(idle.hipsShift + pose.shift) / LEG_LENGTH_M;
+    // The legs hang from the hips, so they undo the hips' tilt to stay under her.
+    for (const side of ["left", "right"] as const) {
+      const leg = humanoid.getNormalizedBoneNode(`${side}UpperLeg`);
+      const knee = humanoid.getNormalizedBoneNode(`${side}LowerLeg`);
+      const foot = humanoid.getNormalizedBoneNode(`${side}Foot`);
+      const bend = pose.bend[side];
+      if (leg) {
+        leg.rotation.z = lean - pose.hipRoll;
+        leg.rotation.x -= bend;
+      }
+      if (knee) knee.rotation.x += 2 * bend;
+      if (foot) foot.rotation.set(-bend, 0, -lean);
+    }
+    if (hips) {
+      hips.rotation.set(0, 0, pose.hipRoll);
+      // `applyWalk` set the height afresh above, so this does not add up.
+      hips.position.y -= pose.drop / this.scale;
     }
 
     // Breathing: a slight chest lift. Asleep, the whole spine folds forward as well.
     const spine = humanoid.getNormalizedBoneNode("spine");
-    if (spine) spine.rotation.set(SLUMP_SPINE * slump, 0, idle.spineRoll);
+    if (spine) spine.rotation.set(SLUMP_SPINE * slump, 0, idle.spineRoll + pose.spineRoll);
     const chest = humanoid.getNormalizedBoneNode("chest") ?? spine;
     if (chest) chest.rotation.x = -input.breath * 0.015 + idle.chestPitch + (chest === spine ? SLUMP_SPINE * slump : 0);
 
