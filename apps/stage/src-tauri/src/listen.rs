@@ -88,10 +88,14 @@ pub fn finish(app: &AppHandle) -> Result<String, String> {
     if samples.len() < RATE as usize / 3 {
         return Ok(String::new());
     }
+    read_wav(app, &voice::wav_from_samples(RATE, &samples))
+}
+
+/// The words in a WAV recording. The file exists only while it is being read.
+pub fn read_wav(app: &AppHandle, sound: &[u8]) -> Result<String, String> {
     let dir = ready_folder(app)?;
     let wav = dir.join("heard.wav");
-    std::fs::write(&wav, voice::wav_from_samples(RATE, &samples))
-        .map_err(|e| format!("could not save the recording: {e}"))?;
+    std::fs::write(&wav, sound).map_err(|e| format!("could not save the recording: {e}"))?;
     let heard = recognise(&dir, &wav);
     let _ = std::fs::remove_file(&wav);
     heard.map(|text| voice::clean_transcript(&text, crate::MAX_CHAT_CHARS))

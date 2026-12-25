@@ -7,7 +7,8 @@ type-checked for Windows. Not run on Windows, so no real speech has been recogni
 
 1. Run the app once. It makes a `speech` folder: `%APPDATA%\dev.companion.stage\speech`. If it is not there, press
    the mic button and the message gives the exact path.
-2. Download `whisper-bin-x64.zip` from <https://github.com/ggml-org/whisper.cpp/releases>.
+2. Download `whisper-bin-x64.zip` from <https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.2>
+   (newer releases may not include this file).
 3. Copy `whisper-cli.exe` **and the DLL files beside it** into the `speech` folder.
 4. Download `ggml-base.en.bin` (about 140 MB) from <https://huggingface.co/ggerganov/whisper.cpp> into it too.
 

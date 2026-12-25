@@ -53,6 +53,9 @@ fn run(app: &AppHandle, inbox: &Receiver<bool>) {
         if !down {
             continue;
         }
+        if crate::logging() {
+            eprintln!("[talk] key down");
+        }
         if let Err(e) = listen::begin(app) {
             eprintln!("warning: cannot listen: {e}");
             caption(

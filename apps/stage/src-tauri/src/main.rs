@@ -19,6 +19,7 @@ mod listen;
 mod perception;
 mod plans;
 mod quick;
+mod selftest;
 mod talk_key;
 mod voice;
 
@@ -880,6 +881,8 @@ fn main() {
             if let Err(e) = add_tray(handle) {
                 eprintln!("warning: no tray icon, use Task Manager or COMPANION_AUTOQUIT_SECS to exit: {e}");
             }
+
+            selftest::spawn(handle);
 
             // For smoke tests and first-run checks: exit by itself after N seconds.
             if let Some(secs) = std::env::var("COMPANION_AUTOQUIT_SECS").ok().and_then(|s| s.parse().ok()) {
