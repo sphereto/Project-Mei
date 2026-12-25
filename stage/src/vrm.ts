@@ -6,6 +6,7 @@ import { createVRMAnimationClip, VRMAnimationLoaderPlugin, VRMLookAtQuaternionPr
 import { LOOPING, type ClipLayer, type ClipSlot } from "./clips";
 import { TARGET_HEIGHT_M } from "./character";
 import { EXPRESSIONS } from "./reactions";
+import { handPose } from "./hands";
 
 /** Pairs of humanoid bones that form the hit-map capsules, with a radius in meters at the model's natural scale. */
 const BODY_PAIRS: Array<[VRMHumanBoneName, VRMHumanBoneName, number]> = [
@@ -26,15 +27,6 @@ const BODY_PAIRS: Array<[VRMHumanBoneName, VRMHumanBoneName, number]> = [
 const ARM_DROP = 1.33;
 /** A straight arm looks stiff: the elbows bend a little, bringing the hands slightly forward (radians). */
 const ELBOW_EASE = 0.22;
-/** Resting hands: the wrist turns in toward the leg and each finger joint curls a little (radians). */
-const WRIST_EASE = 0.2;
-const FINGER_CURL = 0.28;
-const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
-/** The hand bones of one side, wrist first. Models may lack some of the finger joints. */
-const handBones = (side: "left" | "right"): VRMHumanBoneName[] => [
-  `${side}Hand`,
-  ...FINGERS.flatMap((finger) => [`${side}${finger}Proximal`, `${side}${finger}Intermediate`] as const),
-];
 /** Walk cycle sizes, in radians (bones) and fractions of leg length (bob). */
 const LEG_SWING = 0.5;
 const KNEE_BEND = 0.7;
@@ -73,8 +65,8 @@ const POSED_BONES: VRMHumanBoneName[] = [
   "rightUpperLeg",
   "leftLowerLeg",
   "rightLowerLeg",
-  ...handBones("left"),
-  ...handBones("right"),
+  ...handPose("left", 1, 0).map((h) => h.bone),
+  ...handPose("right", 1, 0).map((h) => h.bone),
 ];
 const POSED: ReadonlySet<string> = new Set(POSED_BONES);
 
@@ -246,11 +238,8 @@ export class VrmCharacter implements Character {
     if (otherForearm) otherForearm.rotation.set(0, -ELBOW_EASE, 0);
 
     // Hands: the waving one opens out.
-    for (const [side, sign, ease] of [["left", -1, 1], ["right", 1, 1 - emote.wave]] as const) {
-      for (const name of handBones(side)) {
-        const bone = humanoid.getNormalizedBoneNode(name);
-        if (bone) bone.rotation.set(0, 0, sign * ease * (name === `${side}Hand` ? WRIST_EASE : FINGER_CURL));
-      }
+    for (const hand of [...handPose("left", 1, input.time), ...handPose("right", 1 - emote.wave, input.time)]) {
+      humanoid.getNormalizedBoneNode(hand.bone)?.rotation.set(0, hand.y, hand.z);
     }
 
     // A weight shift: the hips move sideways and the legs lean back the other way, so the feet stay where they are.
