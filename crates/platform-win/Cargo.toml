@@ -9,7 +9,7 @@ publish.workspace = true
 overlay-core = { path = "../overlay-core" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = [
+windows-sys = { version = "0.101", default-features = false, features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Media_Audio",
