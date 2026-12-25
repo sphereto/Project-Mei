@@ -9,7 +9,7 @@ publish.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Calendar arithmetic in the user's time zone, including clock changes (daylight saving).
-jiff = "0.2"
+jiff = "1.1"
 
 [lints]
 workspace = true
