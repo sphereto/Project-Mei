@@ -9,7 +9,7 @@ publish.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Authenticated encryption for the memory file (ADR-0021), and the operating system's random numbers for its key.
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 getrandom = "0.3"
 
 [lints]
